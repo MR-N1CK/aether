@@ -2,7 +2,6 @@ package persistence
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -73,7 +72,7 @@ func inspectPAMConfigFile(virtPath, rootFS string, cfg *config.Config, pkgDB pkg
 		}
 	}
 
-	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner := bufio.NewScanner(readTextForAudit(data))
 	lineNum := 0
 	for scanner.Scan() {
 		lineNum++

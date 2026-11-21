@@ -2,7 +2,6 @@ package persistence
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -80,7 +79,7 @@ func inspectRcLocal(rootFS string, cfg *config.Config, pkgDB pkgdb.PackageDB, co
 	}
 
 	fileGuards := ExtractGuardedPaths(string(data))
-	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner := bufio.NewScanner(readTextForAudit(data))
 	lineNum := 0
 	var allExecTargets []string
 	for scanner.Scan() {
@@ -144,9 +143,9 @@ func inspectInitD(rootFS string, cfg *config.Config, pkgDB pkgdb.PackageDB, cov 
 
 		var allExecTargets []string
 		data, _, rErr := SafeReadRegularFile(rootFS, virtPath, 256*1024)
-		if rErr == nil {
+		if rErr == nil && !isBinaryContent(data) {
 			fileGuards := ExtractGuardedPaths(string(data))
-			scanner := bufio.NewScanner(bytes.NewReader(data))
+			scanner := bufio.NewScanner(readTextForAudit(data))
 			lineNum := 0
 			inHeredoc := false
 			heredocDelim := ""
@@ -283,9 +282,9 @@ func inspectRCD(rootFS string, cfg *config.Config, pkgDB pkgdb.PackageDB, cov *C
 				}
 
 				data, _, readErr := SafeReadRegularFile(rootFS, targetVirt, 256*1024)
-				if readErr == nil {
+				if readErr == nil && !isBinaryContent(data) {
 					fileGuards := ExtractGuardedPaths(string(data))
-					scanner := bufio.NewScanner(bytes.NewReader(data))
+					scanner := bufio.NewScanner(readTextForAudit(data))
 					lineNum := 0
 					for scanner.Scan() {
 						lineNum++
@@ -347,7 +346,7 @@ func inspectUdevRules(rootFS string, cfg *config.Config, pkgDB pkgdb.PackageDB, 
 		}
 
 		var signals []*PersistenceSignal
-		scanner := bufio.NewScanner(bytes.NewReader(data))
+		scanner := bufio.NewScanner(readTextForAudit(data))
 		lineNum := 0
 		for scanner.Scan() {
 			lineNum++
@@ -413,7 +412,7 @@ func inspectSudoers(rootFS string, cfg *config.Config, cov *CheckCoverage, findi
 		}
 
 		var signals []*PersistenceSignal
-		scanner := bufio.NewScanner(bytes.NewReader(data))
+		scanner := bufio.NewScanner(readTextForAudit(data))
 		lineNum := 0
 		for scanner.Scan() {
 			lineNum++
@@ -514,9 +513,9 @@ func inspectUpdateMotd(rootFS string, cfg *config.Config, pkgDB pkgdb.PackageDB,
 
 		var allExecTargets []string
 		data, _, rErr := SafeReadRegularFile(rootFS, virtPath, 256*1024)
-		if rErr == nil {
+		if rErr == nil && !isBinaryContent(data) {
 			fileGuards := ExtractGuardedPaths(string(data))
-			scanner := bufio.NewScanner(bytes.NewReader(data))
+			scanner := bufio.NewScanner(readTextForAudit(data))
 			lineNum := 0
 			for scanner.Scan() {
 				lineNum++
@@ -659,7 +658,7 @@ func inspectXDGAutostart(rootFS string, cfg *config.Config, pkgDB pkgdb.PackageD
 
 			fileGuards := ExtractGuardedPaths(string(data))
 			var signals []*PersistenceSignal
-			scanner := bufio.NewScanner(bytes.NewReader(data))
+			scanner := bufio.NewScanner(readTextForAudit(data))
 			lineNum := 0
 			var lastSuspiciousLine string
 			var allExecTargets []string
@@ -742,7 +741,7 @@ func inspectBinfmtMisc(rootFS string, cfg *config.Config, pkgDB pkgdb.PackageDB,
 			data, _, rErr := SafeReadRegularFile(rootFS, virtPath, 64*1024)
 			var interpList []string
 			if rErr == nil && len(data) > 0 {
-				scanner := bufio.NewScanner(bytes.NewReader(data))
+				scanner := bufio.NewScanner(readTextForAudit(data))
 				lineNum := 0
 				for scanner.Scan() {
 					lineNum++

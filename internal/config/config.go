@@ -152,6 +152,31 @@ func DefaultWeakRules() []string {
 	}
 }
 
+// DefaultNeutralWarningRules returns warning-severity rules whose lone
+// presence must not force the scan verdict to SUSPICIOUS — the
+// configuration-deviation class (unowned third-party configs, stale
+// units/symlinks, missing targets). Strong warnings (execution, payload,
+// correlation rules) always escalate at the first hit.
+func DefaultNeutralWarningRules() []string {
+	return []string{
+		"Persistence_DBUS_Unowned_Service",
+		"Persistence_NM_Dispatcher_Unowned_Script",
+		"Persistence_DHCP_Hook_Unowned_Script",
+		"Persistence_Polkit_Unowned_Rule",
+		"Persistence_Firewall_Unowned_Config",
+		"Persistence_SSH_RC_Exec",
+		"Persistence_GRUB_Unowned_Script",
+		"Persistence_InitRAMFS_Unowned_Hook",
+		"Persistence_Systemd_Generator_Unowned",
+		"Persistence_Systemd_Recently_Modified",
+		"Persistence_System_Broken_Symlink",
+		"Persistence_Missing_Target_File",
+		"Persistence_Systemd_Unowned_Unit",
+		"Persistence_Systemd_Unowned_Socket",
+		"High_Entropy_Script",
+	}
+}
+
 // ValidModules defines the recognized hunting modules for --modules flag.
 var ValidModules = []string{
 	"filesystem",
@@ -294,6 +319,7 @@ type ScanConfig struct {
 	FileTimeout                time.Duration `yaml:"file_timeout"`
 	HashOversizeMax            int64         `yaml:"hash_oversize_max"`
 	WeakRules                  []string      `yaml:"weak_rules"`
+	NeutralWarningRules        []string      `yaml:"neutral_warning_rules"`
 }
 
 // LoggingConfig holds structured logging parameters.
@@ -435,6 +461,7 @@ func NewDefaultConfig() *Config {
 			FileTimeout:                   DefaultFileTimeout,
 			HashOversizeMax:               DefaultHashOversizeMax,
 			WeakRules:                     append([]string{}, DefaultWeakRules()...),
+			NeutralWarningRules:           append([]string{}, DefaultNeutralWarningRules()...),
 		},
 		Logging: LoggingConfig{
 			Level:  "info",

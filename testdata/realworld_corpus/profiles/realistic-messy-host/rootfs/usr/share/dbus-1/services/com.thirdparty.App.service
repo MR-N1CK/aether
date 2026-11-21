@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=com.thirdparty.App
+Exec=/usr/lib/thirdparty/app --daemon
+User=root

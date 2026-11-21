@@ -220,3 +220,35 @@ func TestCoverageStats_DenominatorAndPercentage(t *testing.T) {
 		t.Fatalf("expected 100.0%% for zero-file empty coverage, got %.2f%%", pct)
 	}
 }
+
+func TestComputeVerdict_NeutralWarningsPosture(t *testing.T) {
+	neutral := []string{"Persistence_Firewall_Unowned_Config", "Persistence_SSH_RC_Exec"}
+	warning := func(rule string) report.Finding {
+		return report.Finding{
+			Module:   "persistence",
+			Severity: report.SeverityWarning,
+			Path:     "/etc/x",
+			Reason:   "contextual deviation",
+			RuleName: rule,
+		}
+	}
+
+	// Lone contextual warnings must NOT force SUSPICIOUS (real hosts carry
+	// these routinely — measured 26 of 28 warnings were noise, 2026-11-21).
+	findings := []report.Finding{warning("Persistence_Firewall_Unowned_Config")}
+	if v, reason := events.ComputeVerdict(findings, 0, 1, 0, 3, nil, neutral); v != events.VerdictClean {
+		t.Errorf("expected CLEAN for a single contextual warning, got %s (%s)", v, reason)
+	}
+
+	// Many contextual warnings crossing the notices threshold escalate.
+	findings = append(findings, warning("Persistence_SSH_RC_Exec"), warning("Persistence_Firewall_Unowned_Config"))
+	if v, _ := events.ComputeVerdict(findings, 0, 3, 0, 3, nil, neutral); v != events.VerdictSuspicious {
+		t.Errorf("expected SUSPICIOUS when contextual warnings accumulate past threshold, got %s", v)
+	}
+
+	// One strong warning (rule outside the neutral list) escalates at once.
+	strong := []report.Finding{warning("Persistence_Reverse_Shell_Primitive")}
+	if v, _ := events.ComputeVerdict(strong, 0, 1, 0, 3, nil, neutral); v != events.VerdictSuspicious {
+		t.Errorf("expected SUSPICIOUS for a strong warning, got %s", v)
+	}
+}

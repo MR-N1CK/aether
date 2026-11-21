@@ -160,6 +160,7 @@ func TestRealWorldEnvironmentProfiles(t *testing.T) {
 		{realworld.ProfileContainerHost, realworld.PostureSafe, 0},
 		{realworld.ProfilePackageMixed, realworld.PostureSafe, 0},
 		{realworld.ProfilePrivilegeRestricted, realworld.PostureLimitedVisibility, 0},
+		{realworld.ProfileRealisticMessyHost, realworld.PostureSafe, 0},
 	}
 
 	for _, tc := range profiles {

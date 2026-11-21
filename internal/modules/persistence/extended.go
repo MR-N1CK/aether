@@ -2,7 +2,6 @@ package persistence
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -53,7 +52,7 @@ func resolveUnder(rootFS, virtPath string) (string, bool, error) {
 
 // scanLines runs fn over each non-empty, non-comment line of data.
 func scanLines(data []byte, fn func(lineNum int, line string)) {
-	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner := bufio.NewScanner(readTextForAudit(data))
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	lineNum := 0
 	for scanner.Scan() {
@@ -142,7 +141,7 @@ func CheckExtendedOnDemandHooks(ctx context.Context, rootFS string, cfg *config.
 		"/etc/dbus-1/system.d",
 		"/etc/dbus-1/session.d",
 	} {
-		scanScriptDir(dir, "Persistence_DBUS_Unowned_Service", 55, report.SeverityWarning, "D-Bus activation file")
+		scanScriptDir(dir, "Persistence_DBUS_Unowned_Service", 40, report.SeverityNotice, "D-Bus activation file")
 	}
 	// D-Bus service files' Exec= lines get command analysis even when owned.
 	for _, dir := range []string{"/usr/share/dbus-1/system-services", "/usr/share/dbus-1/services"} {
@@ -241,9 +240,9 @@ func CheckExtendedOnDemandHooks(ctx context.Context, rootFS string, cfg *config.
 
 	// NetworkManager dispatcher + DHCP exit hooks: scripts run as root on
 	// network events
-	scanScriptDir("/etc/NetworkManager/dispatcher.d", "Persistence_NM_Dispatcher_Unowned_Script", 60, report.SeverityWarning, "NetworkManager dispatcher script")
-	scanScriptDir("/etc/dhcp/dhclient-enter-hooks.d", "Persistence_DHCP_Hook_Unowned_Script", 60, report.SeverityWarning, "DHCP client hook script")
-	scanScriptDir("/etc/dhcp/dhclient-exit-hooks.d", "Persistence_DHCP_Hook_Unowned_Script", 60, report.SeverityWarning, "DHCP client hook script")
+	scanScriptDir("/etc/NetworkManager/dispatcher.d", "Persistence_NM_Dispatcher_Unowned_Script", 40, report.SeverityNotice, "NetworkManager dispatcher script")
+	scanScriptDir("/etc/dhcp/dhclient-enter-hooks.d", "Persistence_DHCP_Hook_Unowned_Script", 40, report.SeverityNotice, "DHCP client hook script")
+	scanScriptDir("/etc/dhcp/dhclient-exit-hooks.d", "Persistence_DHCP_Hook_Unowned_Script", 40, report.SeverityNotice, "DHCP client hook script")
 
 	return findings, nil
 }
@@ -322,8 +321,8 @@ func CheckBootChain(ctx context.Context, rootFS string, cfg *config.Config, pkgD
 				Class:      ClassUnowned,
 				RuleName:   ruleName,
 				Reason:     fmt.Sprintf("%s is not owned by any package: %s", desc, virtFile),
-				Score:      55,
-				Severity:   report.SeverityWarning,
+				Score:      40,
+				Severity:   report.SeverityNotice,
 				LineNumber: 0,
 			})
 			if d, _, err := SafeReadRegularFile(rootFS, virtFile, 512*1024); err == nil {
@@ -463,8 +462,8 @@ func CheckFirewallPersistence(ctx context.Context, rootFS string, cfg *config.Co
 				Class:      ClassUnowned,
 				RuleName:   "Persistence_Firewall_Unowned_Config",
 				Reason:     fmt.Sprintf("persisted firewall rules file is not owned by any package: %s", virtFile),
-				Score:      55,
-				Severity:   report.SeverityWarning,
+				Score:      40,
+				Severity:   report.SeverityNotice,
 				LineNumber: 0,
 			})
 		}
@@ -520,8 +519,8 @@ func CheckSSHExtras(ctx context.Context, rootFS string, cfg *config.Config, pkgD
 					Class:      ClassUnowned,
 					RuleName:   "Persistence_SSH_RC_Exec",
 					Reason:     fmt.Sprintf("~/.ssh/rc auto-executes on every SSH session and is not package-owned: %s", rcPath),
-					Score:      60,
-					Severity:   report.SeverityWarning,
+					Score:      40,
+					Severity:   report.SeverityNotice,
 					LineNumber: 0,
 				})
 			}

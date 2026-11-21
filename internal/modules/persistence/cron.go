@@ -181,7 +181,7 @@ func inspectCronFile(virtPath, rootFS string, cfg *config.Config, pkgDB pkgdb.Pa
 
 	fileGuards := ExtractGuardedPaths(string(data))
 	// Parse lines
-	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner := bufio.NewScanner(readTextForAudit(data))
 	lineNum := 0
 	var lastSuspiciousLine string
 	var allExecTargets []string

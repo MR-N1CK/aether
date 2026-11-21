@@ -342,10 +342,12 @@ rule Linux_Persistence_Linker_Audit_Hijack {
         // to the preload/audit file, or a hostile library entry inside one,
         // constitutes hijacking behavior.
         $preload_write = /((>{1,2}\s*|tee\s+(-a\s+)?|(cp|mv|install|chmod|chattr|ln\s+-s)\s+)[^#\n]*\/etc\/ld\.so\.(preload|audit))([\s'";&)|]|$)/ nocase
-        $preload_entry = /\/(tmp|var\/tmp|dev\/shm|run\/user|root|home|opt|srv|media|mnt)\/[^\s'"]+\.so(\.[0-9.]+)?([\s'";]|$)/ nocase
         $env_inject   = /Environment\s*=\s*['"]?LD_(AUDIT|PRELOAD)\s*=/ nocase
     condition:
-        filesize < 2MB and (any of them)
+        // Assignment/write context only: a bare .so path mention inside
+        // documentation or apparmor abstractions is not hijacking (measured
+        // FP on a stock host's apparmor multimedia abstraction, 2026-11-21).
+        filesize < 2MB and (any of ($ld_hook_dir, $ld_hook_relative, $ld_libpath_volatile, $preload_write, $env_inject))
 }
 
 // NOTE: Persistence_ELF_RPATH_Hijack (internal/scanner/elf_analysis.go) has

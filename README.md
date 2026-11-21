@@ -122,7 +122,18 @@ Create a self-contained, single-file HTML report with inline CSS/SVG, strict CSP
 sudo ./bin/aether scan --quick --plain --html-out /tmp/aether-dossier.html
 ```
 
-### 4. Stream Structured NDJSON to SIEM Pipelines
+### 4. THOR-Style Baseline Diffing (Noisy Hosts)
+
+Real hosts always carry configuration noise. Snapshot a baseline once, then
+hunt only the delta — unchanged WARNING/NOTICE findings drop to INFO
+(known state), ALERT and IOC matches always stay loud:
+
+```bash
+sudo ./bin/aether scan /etc --plain --baseline-out /etc-baseline.json
+sudo ./bin/aether scan /etc --plain --baseline /etc-baseline.json
+```
+
+### 5. Stream Structured NDJSON to SIEM Pipelines
 Stream machine-readable JSON finding objects directly into Splunk, Elasticsearch, Wazuh, or local log forwarders:
 ```bash
 sudo ./bin/aether scan --full --plain --json-out /var/log/aether_stream.json

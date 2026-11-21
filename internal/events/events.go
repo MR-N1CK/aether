@@ -323,6 +323,21 @@ func (e Error) Timestamp() time.Time { return e.Time }
 func (e Error) IsCritical() bool     { return true }
 
 // isWeakFinding checks if a finding matches any of the weak rules.
+// isNeutralWarning reports whether a warning-severity finding belongs to the
+// configuration-deviation class whose lone presence must not drive the scan
+// verdict to SUSPICIOUS (mirrors isWeakFinding semantics for notices).
+func isNeutralWarning(f *report.Finding, neutralRules []string) bool {
+	if len(neutralRules) == 0 || f == nil {
+		return false
+	}
+	for _, rule := range neutralRules {
+		if f.RuleName == rule {
+			return true
+		}
+	}
+	return false
+}
+
 func isWeakFinding(f report.Finding, weakRules []string) bool {
 	if len(weakRules) == 0 {
 		return false
@@ -370,6 +385,10 @@ func ComputeVerdict(findings []report.Finding, alerts, warnings, notices, notice
 	if len(weakRulesOpt) > 0 {
 		weakRules = weakRulesOpt[0]
 	}
+	var neutralRules []string
+	if len(weakRulesOpt) > 1 {
+		neutralRules = weakRulesOpt[1]
+	}
 
 	hasHighConfidence := false
 	var highConfidenceRule string
@@ -406,7 +425,32 @@ func ComputeVerdict(findings []report.Finding, alerts, warnings, notices, notice
 	}
 
 	if warnings > 0 {
-		return VerdictSuspicious, fmt.Sprintf("SUSPICIOUS: %d warnings, no high-confidence indicators", warnings)
+		// Class-aware posture: configuration-deviation warnings (unowned
+		// third-party configs, broken symlinks, stale units) are routine on
+		// real hosts and must not force the whole scan to SUSPICIOUS on
+		// their own — measured on a stock Kali host where 26 of 28 warnings
+		// were legitimate-software noise (2026-11-21). Strong warnings (any
+		// rule outside the neutral list) still escalate at the first hit.
+		strongWarnings := warnings
+		if len(neutralRules) > 0 && len(findings) > 0 {
+			neutral := 0
+			for i := range findings {
+				if findings[i].Severity == report.SeverityWarning && isNeutralWarning(&findings[i], neutralRules) {
+					neutral++
+				}
+			}
+			strongWarnings = warnings - neutral
+			if strongWarnings < 0 {
+				strongWarnings = 0
+			}
+		}
+		if strongWarnings > 0 {
+			return VerdictSuspicious, fmt.Sprintf("SUSPICIOUS: %d warnings (%d strong), no high-confidence indicators", warnings, strongWarnings)
+		}
+		if warnings >= noticesThreshold {
+			return VerdictSuspicious, fmt.Sprintf("SUSPICIOUS: %d contextual warnings accumulated", warnings)
+		}
+		return VerdictClean, fmt.Sprintf("CLEAN, %d contextual warnings to review", warnings)
 	}
 
 	nonWeakNotices := 0

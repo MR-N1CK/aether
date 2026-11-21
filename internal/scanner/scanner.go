@@ -1425,7 +1425,7 @@ func (s *Scanner) Run(ctx context.Context) error {
 		return !topRules[i].Acknowledged && topRules[j].Acknowledged
 	})
 
-	verdict, verdictReason := events.ComputeVerdict(allEmitted, alerts, warnings, notices, s.cfg.Scan.VerdictNoticesThreshold, s.cfg.Scan.WeakRules)
+	verdict, verdictReason := events.ComputeVerdict(allEmitted, alerts, warnings, notices, s.cfg.Scan.VerdictNoticesThreshold, s.cfg.Scan.WeakRules, s.cfg.Scan.NeutralWarningRules)
 	partial := coverage.HasPartialCoverage() || len(modulesNotRun) > 0 || (os.Geteuid() != 0)
 
 	procCov, persistCov, usersCov, netCov, kernelCov := s.collectModuleCoverage(isOffline)

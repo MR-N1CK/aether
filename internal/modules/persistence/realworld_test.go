@@ -272,7 +272,7 @@ func TestVerdictEngine_CompromisedRequiresHighConfidence(t *testing.T) {
 	if v != events.VerdictSuspicious {
 		t.Errorf("expected SUSPICIOUS, got %s", v)
 	}
-	if !strings.Contains(reason, "SUSPICIOUS: 14 warnings, no high-confidence indicators") {
+	if !strings.Contains(reason, "SUSPICIOUS: 14 warnings (14 strong), no high-confidence indicators") {
 		t.Errorf("unexpected verdict reason: %s", reason)
 	}
 

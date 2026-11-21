@@ -1,0 +1,19 @@
+{
+  "id": "MAL-DOM-418",
+  "name": "Node Fetch to Indicator Domain",
+  "category": "MALICIOUS",
+  "subcategory": "17_domain_ioc_staging",
+  "target_path": "fetch_node.js",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "SUSPICIOUS",
+    "allowed_severities": [
+      "WARNING"
+    ],
+    "evidence_strength": "StrengthContextual",
+    "min_confidence": "MEDIUM",
+    "expected_rules": [
+      "Script_Known_Bad_Domain_Reference"
+    ]
+  }
+}

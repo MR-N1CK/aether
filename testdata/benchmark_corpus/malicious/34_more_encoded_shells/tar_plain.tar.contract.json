@@ -1,0 +1,19 @@
+{
+  "id": "MAL-ENC2-463",
+  "name": "Plain Tar Staging Bash Shell",
+  "category": "MALICIOUS",
+  "subcategory": "34_more_encoded_shells",
+  "target_path": "tar_plain.tar",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "MALICIOUS",
+    "allowed_severities": [
+      "ALERT"
+    ],
+    "evidence_strength": "StrengthDirect",
+    "min_confidence": "HIGH",
+    "expected_rules": [
+      "Script_Reverse_Shell_Interactive"
+    ]
+  }
+}

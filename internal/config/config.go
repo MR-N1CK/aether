@@ -29,6 +29,9 @@ const (
 	DefaultScoreWorldWritableEtc      = 60 // WARNING
 	DefaultScoreSuspiciousPrivateKey  = 70 // WARNING
 	DefaultScoreTrojanedPackageBinary = 95 // ALERT
+	DefaultScoreFileCapVolatile       = 85 // ALERT (file capability on executable in volatile/world-writable dir)
+	DefaultScoreFileCapDangerous      = 70 // WARNING (dangerous file capability on unowned executable)
+	DefaultScoreFileCapPresent        = 35 // NOTICE (benign file capability on unowned executable)
 
 	// ELF dynamic-section hijack thresholds
 	DefaultScoreELFRPATHSystem = 90 // ALERT (RPATH/RUNPATH to volatile or world-writable dir on a system binary)
@@ -157,6 +160,7 @@ var ValidModules = []string{
 	"users",
 	"network",
 	"kernel",
+	"container",
 }
 
 // ValidateModules validates that all specified module names are valid.
@@ -187,6 +191,8 @@ type Config struct {
 type ScanConfig struct {
 	Paths              []string `yaml:"paths"`
 	Root               string   `yaml:"root"`
+	KernelProcRoot     string   `yaml:"kernel_proc_root"`
+	KernelSysRoot      string   `yaml:"kernel_sys_root"`
 	ExplicitPaths      bool     `yaml:"-"` // Set to true when --path is explicitly provided by the user
 	Modules            []string `yaml:"modules"`
 	Excludes           []string `yaml:"excludes"`
@@ -215,6 +221,11 @@ type ScanConfig struct {
 	ScoreSuspiciousSUID        int `yaml:"score_suspicious_suid"`
 	ScoreWorldWritableEtc      int `yaml:"score_world_writable_etc"`
 	ScoreTrojanedPackageBinary int `yaml:"score_trojaned_package_binary"`
+
+	// File capability (setcap) detection scores
+	ScoreFileCapVolatile  int `yaml:"score_file_cap_volatile"`
+	ScoreFileCapDangerous int `yaml:"score_file_cap_dangerous"`
+	ScoreFileCapPresent   int `yaml:"score_file_cap_present"`
 
 	// ELF dynamic-section hijack scores
 	ScoreELFRPATHSystem int `yaml:"score_elf_rpath_system"`
@@ -362,6 +373,9 @@ func NewDefaultConfig() *Config {
 			ScoreSuspiciousSUID:           DefaultScoreSuspiciousSUID,
 			ScoreWorldWritableEtc:         DefaultScoreWorldWritableEtc,
 			ScoreTrojanedPackageBinary:    DefaultScoreTrojanedPackageBinary,
+			ScoreFileCapVolatile:          DefaultScoreFileCapVolatile,
+			ScoreFileCapDangerous:         DefaultScoreFileCapDangerous,
+			ScoreFileCapPresent:           DefaultScoreFileCapPresent,
 			ScoreELFRPATHSystem:           DefaultScoreELFRPATHSystem,
 			ScoreELFRPATHUser:             DefaultScoreELFRPATHUser,
 			ScoreProcDeletedExePkg:        DefaultScoreProcDeletedExePkg,

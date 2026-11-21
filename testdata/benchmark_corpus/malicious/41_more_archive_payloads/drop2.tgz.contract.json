@@ -1,0 +1,16 @@
+{
+  "id": "MAL-ARC2-485",
+  "name": "Tar.Gz Member Curl-Pipe",
+  "category": "MALICIOUS",
+  "subcategory": "41_more_archive_payloads",
+  "target_path": "drop2.tgz",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "SUSPICIOUS",
+    "allowed_severities": [
+      "WARNING"
+    ],
+    "evidence_strength": "StrengthContextual",
+    "min_confidence": "MEDIUM"
+  }
+}

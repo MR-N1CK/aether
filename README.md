@@ -34,7 +34,7 @@
   <a href="#forensic-safety-invariant"><img src="https://img.shields.io/badge/Telemetry-Zero_Outbound-success?style=flat-square" alt="Zero Outbound Telemetry"></a>
   <a href="https://attack.mitre.org/"><img src="https://img.shields.io/badge/MITRE_ATT%26CK-Enriched-f43f5e?style=flat-square" alt="MITRE ATT&CK Mapped"></a>
   <a href="#multi-distribution-grounding"><img src="https://img.shields.io/badge/Distros-Alpine_|_Debian_|_Arch_|_RPM-38bdf8?style=flat-square" alt="Multi-Distro Support"></a>
-  <a href="#benchmarks"><img src="docs/assets/accuracy-badge.svg" alt="Benchmark accuracy: precision 100%, recall 100%, 0 false positives across 32 scenarios"></a>
+  <a href="#benchmarks"><img src="docs/assets/accuracy-badge.svg" alt="Benchmark accuracy: precision 100%, recall 100%, 0 false positives across 122 scenarios"></a>
 </p>
 
 ---

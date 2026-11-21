@@ -514,7 +514,7 @@ func RunInteractiveLauncher(th *theme.Theme, ver ...string) (LauncherResult, err
 	launcherLastMsg.Store(time.Now().UnixNano())
 
 	m := NewLauncherModel(th, ver...)
-	p := tea.NewProgram(m, tea.WithAltScreen())
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
 
 	done := make(chan struct{})
 	// The watchdog keys off tick heartbeats; monochrome themes don't tick, so

@@ -8,6 +8,8 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
+	"aether/internal/report"
+
 	"aether/internal/events"
 	"aether/internal/realworld"
 	"aether/internal/ui/theme"
@@ -62,16 +64,16 @@ func RenderExecutiveVerdict(w io.Writer, ev events.ScanFinished, th *theme.Theme
 
 	switch ass.Posture {
 	case realworld.PostureHighRisk:
-		riskColor = lipgloss.Color("#F43F5E")
+		riskColor = lipgloss.Color(report.PaletteAlertHex)
 		postureTitle = fmt.Sprintf("HIGH RISK — %d Active Threat Alert(s) Detected", ev.Alerts)
 	case realworld.PostureAttentionRequired:
-		riskColor = lipgloss.Color("#FBBF24")
+		riskColor = lipgloss.Color(report.PaletteWarningHex)
 		postureTitle = fmt.Sprintf("ATTENTION REQUIRED — %d Warning(s) & %d Notice(s) Detected", ev.Warnings, ev.Notices)
 	case realworld.PostureLimitedVisibility:
-		riskColor = lipgloss.Color("#22D3EE")
+		riskColor = lipgloss.Color(report.PaletteAccentHex)
 		postureTitle = "LIMITED VISIBILITY — Subsystems Uninspected Due to Permissions"
 	default:
-		riskColor = lipgloss.Color("#34D399")
+		riskColor = lipgloss.Color(report.PaletteSafeHex)
 		postureTitle = "SAFE & HEALTHY — Zero Threats or Anomalies Identified"
 	}
 
@@ -158,7 +160,7 @@ func RenderExecutiveVerdict(w io.Writer, ev events.ScanFinished, th *theme.Theme
 	// Rich Card Rendering
 	titleBanner := lipgloss.NewStyle().
 		Bold(true).
-		Foreground(lipgloss.Color("#FFFFFF")).
+		Foreground(lipgloss.Color(report.PaletteTextHiHex)).
 		Background(riskColor).
 		Padding(0, 2).
 		Render(fmt.Sprintf("POSTURE: %s [%s]  (Score: %d/100)", ass.Posture, riskLevel, threatScore))
@@ -169,11 +171,11 @@ func RenderExecutiveVerdict(w io.Writer, ev events.ScanFinished, th *theme.Theme
 
 	keyStyle := lipgloss.NewStyle().
 		Bold(true).
-		Foreground(lipgloss.Color("#94A3B8")).
+		Foreground(lipgloss.Color(report.PaletteTextLowHex)).
 		Width(18)
 
 	valStyle := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#E6EDF7"))
+		Foreground(lipgloss.Color(report.PaletteTextBaseHex))
 
 	verdictContentW := ContentWidth(w, DefaultContentWidth) - 8 // border + Padding(1,2)
 	verdictValW := verdictContentW - 19                         // key column (18) + space
@@ -182,12 +184,12 @@ func RenderExecutiveVerdict(w io.Writer, ev events.ScanFinished, th *theme.Theme
 	}
 
 	meterStyled := lipgloss.NewStyle().Foreground(riskColor).Render(barFilled) +
-		lipgloss.NewStyle().Foreground(lipgloss.Color("#334155")).Render(barEmpty)
+		lipgloss.NewStyle().Foreground(lipgloss.Color(report.PaletteDividerHex)).Render(barEmpty)
 
-	badgeAlert := lipgloss.NewStyle().Background(lipgloss.Color("#F43F5E")).Foreground(lipgloss.Color("#FFFFFF")).Bold(true).Padding(0, 1).Render(fmt.Sprintf("%d Alerts", ev.Alerts))
-	badgeWarn := lipgloss.NewStyle().Background(lipgloss.Color("#D97706")).Foreground(lipgloss.Color("#FFFFFF")).Bold(true).Padding(0, 1).Render(fmt.Sprintf("%d Warnings", ev.Warnings))
-	badgeNotice := lipgloss.NewStyle().Background(lipgloss.Color("#0E7490")).Foreground(lipgloss.Color("#FFFFFF")).Bold(true).Padding(0, 1).Render(fmt.Sprintf("%d Notices", ev.Notices))
-	badgeInfo := lipgloss.NewStyle().Background(lipgloss.Color("#334155")).Foreground(lipgloss.Color("#FFFFFF")).Padding(0, 1).Render(fmt.Sprintf("%d Infos", ev.Infos))
+	badgeAlert := lipgloss.NewStyle().Background(lipgloss.Color(report.PaletteAlertHex)).Foreground(lipgloss.Color(report.PaletteTextHiHex)).Bold(true).Padding(0, 1).Render(fmt.Sprintf("%d Alerts", ev.Alerts))
+	badgeWarn := lipgloss.NewStyle().Background(lipgloss.Color(report.PaletteWarningDimHex)).Foreground(lipgloss.Color(report.PaletteTextHiHex)).Bold(true).Padding(0, 1).Render(fmt.Sprintf("%d Warnings", ev.Warnings))
+	badgeNotice := lipgloss.NewStyle().Background(lipgloss.Color(report.PaletteNoticeDimHex)).Foreground(lipgloss.Color(report.PaletteTextHiHex)).Bold(true).Padding(0, 1).Render(fmt.Sprintf("%d Notices", ev.Notices))
+	badgeInfo := lipgloss.NewStyle().Background(lipgloss.Color(report.PaletteDividerHex)).Foreground(lipgloss.Color(report.PaletteTextHiHex)).Padding(0, 1).Render(fmt.Sprintf("%d Infos", ev.Infos))
 
 	var lines []string
 	verdictRow := func(label, value string, render func(...string) string) {
@@ -212,7 +214,7 @@ func RenderExecutiveVerdict(w io.Writer, ev events.ScanFinished, th *theme.Theme
 	lines = append(lines, fmt.Sprintf("%s %s", keyStyle.Render("Coverage:"), valStyle.Render(coverageState)))
 	if len(ev.ModulesNotRun) > 0 {
 		modVal := strings.Join(ev.ModulesNotRun, ", ")
-		modStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#FDA4AF"))
+		modStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(report.PaletteRoseTintHex))
 		verdictRow("Modules Not Run:", modVal, modStyle.Render)
 	}
 	lines = append(lines, fmt.Sprintf("%s %s", keyStyle.Render("Risk Meter:"), fmt.Sprintf("[%s] %d%%", meterStyled, threatScore)))
@@ -250,24 +252,24 @@ func RenderExecutiveVerdict(w io.Writer, ev events.ScanFinished, th *theme.Theme
 
 	if len(ev.TopRules) > 0 {
 		lines = append(lines, "")
-		lines = append(lines, lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#22D3EE")).Render("Top Triggered Detection Rules:"))
+		lines = append(lines, lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(report.PaletteAccentHex)).Render("Top Triggered Detection Rules:"))
 		for i, tr := range ev.TopRules {
 			if i >= 5 {
 				break
 			}
-			rSev := lipgloss.NewStyle().Foreground(lipgloss.Color("#94A3B8")).Render(fmt.Sprintf("[%s]", tr.Severity))
-			rName := lipgloss.NewStyle().Foreground(lipgloss.Color("#C9D6E8")).Render(tr.RuleName)
-			rCnt := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#FDE047")).Render(fmt.Sprintf("%d occurrences", tr.Count))
+			rSev := lipgloss.NewStyle().Foreground(lipgloss.Color(report.PaletteTextLowHex)).Render(fmt.Sprintf("[%s]", tr.Severity))
+			rName := lipgloss.NewStyle().Foreground(lipgloss.Color(report.PaletteTextMidHex)).Render(tr.RuleName)
+			rCnt := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(report.PaletteHighlightHex)).Render(fmt.Sprintf("%d occurrences", tr.Count))
 			lines = append(lines, fmt.Sprintf("  • %s %-45s %s", rSev, rName, rCnt))
 		}
 	}
 
 	if len(ass.NextActions) > 0 {
 		lines = append(lines, "")
-		lines = append(lines, lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#4ADE80")).Render("Prioritized Action Recommendations:"))
+		lines = append(lines, lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(report.PaletteRemediateHex)).Render("Prioritized Action Recommendations:"))
 		for _, act := range ass.NextActions {
-			pBadge := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#FBBF24")).Render(fmt.Sprintf("[P%d]", act.Priority))
-			cmdBadge := lipgloss.NewStyle().Foreground(lipgloss.Color("#22D3EE")).Render(act.Command)
+			pBadge := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(report.PaletteWarningHex)).Render(fmt.Sprintf("[P%d]", act.Priority))
+			cmdBadge := lipgloss.NewStyle().Foreground(lipgloss.Color(report.PaletteAccentHex)).Render(act.Command)
 			lines = append(lines, fmt.Sprintf("  • %s %-32s -> %s", pBadge, act.Title, cmdBadge))
 		}
 	}

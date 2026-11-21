@@ -1,0 +1,19 @@
+{
+  "id": "MAL-ENC2-461",
+  "name": "Encoded Shell Payload (variant)",
+  "category": "MALICIOUS",
+  "subcategory": "34_more_encoded_shells",
+  "target_path": "u16_nc.ps1",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "MALICIOUS",
+    "allowed_severities": [
+      "ALERT"
+    ],
+    "evidence_strength": "StrengthDirect",
+    "min_confidence": "HIGH",
+    "expected_rules": [
+      "Script_Obfuscated_Payload"
+    ]
+  }
+}

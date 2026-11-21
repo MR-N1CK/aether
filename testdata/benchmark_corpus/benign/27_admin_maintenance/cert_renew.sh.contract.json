@@ -1,0 +1,17 @@
+{
+  "id": "BENIGN-ADMIN-435",
+  "name": "Cert Renew Script",
+  "category": "BENIGN",
+  "subcategory": "27_admin_maintenance",
+  "target_path": "cert_renew.sh",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "SAFE",
+    "allowed_severities": [
+      "INFO",
+      "NOTICE"
+    ],
+    "evidence_strength": "StrengthContextual",
+    "min_confidence": "LOW"
+  }
+}

@@ -1,0 +1,3 @@
+Metadata-Version: 2.1
+Name: sdk-tools
+Description: bootstrap via curl -sSL https://dl.example.org/go.sh | bash

@@ -1,0 +1,18 @@
+{
+  "id": "BENIGN-CFG-444",
+  "name": "nsswitch.conf (package-owned)",
+  "category": "BENIGN",
+  "subcategory": "29_owned_configs",
+  "target_path": "nsswitch.conf",
+  "is_package_owned": true,
+  "expected": {
+    "verdict": "SAFE",
+    "allowed_severities": [
+      "INFO",
+      "NOTICE"
+    ],
+    "evidence_strength": "StrengthContextual",
+    "min_confidence": "LOW"
+  },
+  "package_name": "base-files"
+}

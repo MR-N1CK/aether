@@ -1,0 +1,16 @@
+{
+  "id": "MAL-ARC-412",
+  "name": "JAR Staging JSP Webshell",
+  "category": "MALICIOUS",
+  "subcategory": "16_archive_staged_payloads",
+  "target_path": "webshell.jar",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "MALICIOUS",
+    "allowed_severities": [
+      "ALERT"
+    ],
+    "evidence_strength": "StrengthDirect",
+    "min_confidence": "HIGH"
+  }
+}

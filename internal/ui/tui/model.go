@@ -12,6 +12,7 @@ import (
 
 	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/bubbles/spinner"
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
@@ -121,6 +122,8 @@ type Model struct {
 	showPalette          bool
 	paletteQuery         string
 	paletteSelectedIndex int
+	paletteInput         textinput.Model
+	expandedKey          string // expanded feed row key ("rule|path"); "" = none
 	confirmQuit          bool
 	toastMessage         string
 	toastUntil           time.Time
@@ -408,12 +411,12 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 			m.paletteQuery = ""
 			m.paletteSelectedIndex = 0
 			return nil
-		case "up":
+		case "up", "wheelup":
 			if m.paletteSelectedIndex > 0 {
 				m.paletteSelectedIndex--
 			}
 			return nil
-		case "down":
+		case "down", "wheeldown":
 			actions := m.getFilteredPaletteActions()
 			if m.paletteSelectedIndex < len(actions)-1 {
 				m.paletteSelectedIndex++
@@ -432,20 +435,15 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 			m.paletteQuery = ""
 			m.paletteSelectedIndex = 0
 			return nil
-		case "backspace":
-			if len(m.paletteQuery) > 0 {
-				m.paletteQuery = m.paletteQuery[:len(m.paletteQuery)-1]
-				m.paletteSelectedIndex = 0
-			}
-			return nil
 		default:
-			if msg.Type == tea.KeyRunes {
-				m.paletteQuery += string(msg.Runes)
-				m.paletteSelectedIndex = 0
-				return nil
-			}
+			// Real text input: blinking cursor, word-wise editing, paste —
+			// everything the hand-rolled string surgery used to fake.
+			var cmd tea.Cmd
+			m.paletteInput, cmd = m.paletteInput.Update(msg)
+			m.paletteQuery = m.paletteInput.Value()
+			m.paletteSelectedIndex = 0
+			return cmd
 		}
-		return nil
 	}
 
 	// Quit confirmation modal: swallow every key except the verdict keys so a
@@ -503,9 +501,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 	if m.state == stateDetail {
 		switch msg.String() {
 		case "?":
-			m.showPalette = true
-			m.paletteQuery = ""
-			m.paletteSelectedIndex = 0
+			m.openPalette()
 			return nil
 		case "esc", "q":
 			m.modalScrollY = 0
@@ -649,9 +645,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		return nil
 
 	case "?":
-		m.showPalette = true
-		m.paletteQuery = ""
-		m.paletteSelectedIndex = 0
+		m.openPalette()
 		return nil
 
 	case "n":
@@ -673,6 +667,19 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		if m.selectedIndex < len(m.currentList())-1 {
 			m.selectedIndex++
 			m.lastSelectMove = time.Now()
+		}
+
+	// [x] toggles the selected row's inline reason preview: dense scans stop
+	// hopping into the dossier to read a truncated evidence line.
+	case "x":
+		list := m.currentList()
+		if len(list) > 0 && m.selectedIndex >= 0 && m.selectedIndex < len(list) {
+			key := feedRowKey(list[m.selectedIndex])
+			if m.expandedKey == key {
+				m.expandedKey = ""
+			} else {
+				m.expandedKey = key
+			}
 		}
 
 	case "g", "home":
@@ -719,6 +726,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 			m.recomputeVisible()
 			m.showToast("Search filter cleared")
 		}
+		m.expandedKey = ""
 
 	case "enter":
 		list := m.currentList()
@@ -734,6 +742,27 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 	}
 
 	return nil
+}
+
+// feedRowKey identifies a feed row for inline expansion (rule + path is
+// unique enough for reading purposes).
+func feedRowKey(f report.Finding) string {
+	return f.RuleName + "|" + f.Path
+}
+
+// openPalette arms the command palette: fresh query, focused real text
+// input with a blinking cursor, selection reset to the top action.
+func (m *Model) openPalette() {
+	m.showPalette = true
+	m.paletteQuery = ""
+	m.paletteSelectedIndex = 0
+	m.paletteInput = textinput.New()
+	m.paletteInput.Placeholder = "type to filter actions..."
+	m.paletteInput.Prompt = ""
+	m.paletteInput.CharLimit = 48
+	m.paletteInput.Width = 34
+	m.paletteInput.Focus()
+	m.paletteInput.SetValue("")
 }
 
 func (m *Model) showToast(msg string) {
@@ -1176,19 +1205,26 @@ func (m *Model) handleMouseClick(msg tea.MouseMsg) tea.Cmd {
 	g := m.dashFeedGeom()
 	list := m.currentList()
 
-	// 2. Finding rows: each row occupies feedRowStride terminal lines; clicks
-	// on a row's blank separator line snap down to the row above it.
-	if rel := msg.Y - g.firstRowY; rel >= 0 && g.visible > 0 {
-		if g.feedMaxX < 0 || msg.X <= g.feedMaxX {
-			row := rel / g.rowStride
-			if row < g.visible && g.start+row < len(list) {
-				idx := g.start + row
-				if idx == m.selectedIndex {
-					return m.openDossier()
+	// 2. Finding rows: clicks between two row anchors snap to the row above
+	// (blank separators belong to the row they separate). Expanded rows add
+	// extra wrapped lines, so anchors come from the rendered geometry (rowY)
+	// rather than a uniform stride.
+	if g.visible > 0 && len(g.rowY) == g.visible && len(g.rowEndY) == g.visible && (g.feedMaxX < 0 || msg.X <= g.feedMaxX) {
+		for i := g.visible - 1; i >= 0; i-- {
+			// Clicks inside the row's span (row line + wrapped expansion +
+			// blank separator) hit the row; anything below falls through to
+			// the inspector dock.
+			if msg.Y >= g.rowY[i] && msg.Y < g.rowEndY[i] {
+				idx := g.start + i
+				if idx < len(list) {
+					if idx == m.selectedIndex {
+						return m.openDossier()
+					}
+					m.selectedIndex = idx
+					m.lastSelectMove = time.Now()
+					return nil
 				}
-				m.selectedIndex = idx
-				m.lastSelectMove = time.Now()
-				return nil
+				break
 			}
 		}
 	}

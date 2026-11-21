@@ -1,0 +1,17 @@
+{
+  "id": "BENIGN-ADMIN2-468",
+  "name": "Sysctl Tune Script",
+  "category": "BENIGN",
+  "subcategory": "36_admin_variants2",
+  "target_path": "sysctl_tune.sh",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "SAFE",
+    "allowed_severities": [
+      "INFO",
+      "NOTICE"
+    ],
+    "evidence_strength": "StrengthContextual",
+    "min_confidence": "LOW"
+  }
+}

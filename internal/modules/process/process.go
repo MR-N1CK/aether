@@ -338,8 +338,11 @@ func (m *Module) Run(ctx context.Context, cfg *config.Config, rep report.Reporte
 			isHiddenAndExec := strings.HasPrefix(base, ".") && (mode&0111 != 0)
 
 			if !isSUIDorSGID && !isHiddenAndExec {
-				isExeBenign, _ := m.iocEngine.IsKnownBenign(cleanExe, uint32(info.Euid))
-				isCwdBenign, _ := m.iocEngine.IsKnownBenign(cleanCwd, uint32(info.Euid))
+				// The executable path is an executable file (canonical build-output layouts are
+				// required for exec suppression); the working directory is a directory, so
+				// executable-only benign rules do not apply to it.
+				isExeBenign, _ := m.iocEngine.IsKnownBenign(cleanExe, uint32(info.Euid), true)
+				isCwdBenign, _ := m.iocEngine.IsKnownBenign(cleanCwd, uint32(info.Euid), false)
 
 				if isExeBenign || isCwdBenign {
 					var remaining []*ProcessSignal

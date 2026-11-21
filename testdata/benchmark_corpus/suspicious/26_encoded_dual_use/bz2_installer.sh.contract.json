@@ -1,0 +1,19 @@
+{
+  "id": "SUSP-BZ2-426",
+  "name": "Bzip2-Encoded Installer Pipe",
+  "category": "MALICIOUS",
+  "subcategory": "26_encoded_dual_use",
+  "target_path": "bz2_installer.sh",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "MALICIOUS",
+    "allowed_severities": [
+      "ALERT"
+    ],
+    "evidence_strength": "StrengthDirect",
+    "min_confidence": "HIGH",
+    "expected_rules": [
+      "Script_Obfuscated_Payload"
+    ]
+  }
+}

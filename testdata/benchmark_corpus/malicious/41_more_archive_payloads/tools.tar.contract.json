@@ -1,0 +1,16 @@
+{
+  "id": "MAL-ARC2-484",
+  "name": "Plain Tar Staging Python Shell",
+  "category": "MALICIOUS",
+  "subcategory": "41_more_archive_payloads",
+  "target_path": "tools.tar",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "MALICIOUS",
+    "allowed_severities": [
+      "ALERT"
+    ],
+    "evidence_strength": "StrengthDirect",
+    "min_confidence": "HIGH"
+  }
+}

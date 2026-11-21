@@ -1,16 +1,39 @@
 # Aether Known-Benign Path Suppression Rules
 # Files matching these regular expressions skip the ELF-in-temp heuristic
 # while still undergoing hash, YARA, and path IOC evaluations.
+#
+# Rule qualifiers:
+#   owner_matches_name_uid: true  -> regex must capture the owner UID from the
+#                                    path and it must equal the file owner UID.
+#   executable_only: true         -> rule suppresses only executable files.
+#   non_executable_only: true     -> rule suppresses only non-executable files.
+#
+# NOTE: go-build rules are split by file type. Non-executable build artifacts
+# are suppressed across the whole cache directory, but EXECUTABLE files must
+# match the Go toolchain's canonical output layout (bNNN/exe). A broad
+# suppression such as '^/tmp/go-build.*' would let an attacker stage a binary
+# inside a poison-named cache directory and lose the strongest volatile-path
+# signal (ELF-in-temp). npm/pip/cargo keep full suppression because their
+# temp layouts are not canonically shaped (compiled extension modules carry
+# the exec bit); hash, YARA, and IOC evaluation still run on every file.
 - path_regex: '^/tmp/\.bun-([0-9]+)-.*'
   reason: 'Bun runtime temporary cache and binary extraction directory'
   owner_matches_name_uid: true
 - path_regex: '^/var/tmp/\.bun-([0-9]+)-.*'
   reason: 'Bun runtime temporary cache and binary extraction directory'
   owner_matches_name_uid: true
-- path_regex: '^/tmp/go-build.*'
-  reason: 'Go build temporary compilation cache directory'
-- path_regex: '^/var/tmp/go-build.*'
-  reason: 'Go build temporary compilation cache directory'
+- path_regex: '^/tmp/go-build[0-9]+/'
+  reason: 'Go build temporary compilation cache directory (non-executable artifacts)'
+  non_executable_only: true
+- path_regex: '^/tmp/go-build[0-9]+/b[0-9]+/exe/'
+  reason: 'Go toolchain canonical build output directory (go run / go test)'
+  executable_only: true
+- path_regex: '^/var/tmp/go-build[0-9]+/'
+  reason: 'Go build temporary compilation cache directory (non-executable artifacts)'
+  non_executable_only: true
+- path_regex: '^/var/tmp/go-build[0-9]+/b[0-9]+/exe/'
+  reason: 'Go toolchain canonical build output directory (go run / go test)'
+  executable_only: true
 - path_regex: '^/tmp/npm-.*'
   reason: 'npm temporary package installation cache directory'
 - path_regex: '^/var/tmp/npm-.*'

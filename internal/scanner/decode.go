@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"bytes"
+	"compress/bzip2"
 	"compress/gzip"
 	"compress/zlib"
 	"context"
@@ -207,17 +208,40 @@ func extractDecodedCandidates(data []byte, maxBytes int64) []decodedCandidate {
 		addResult(decompressed, "gzip")
 	}
 
+	// 1b. Direct bzip2 check (stdlib compress/bzip2; "BZh" magic)
+	if decompressed, ok := tryBzip2Decompress(data, maxBytes); ok {
+		addResult(decompressed, "bzip2")
+	}
+
 	// 2. Direct whole-buffer base64 check
 	if decoded, ok := tryBase64Decode(data); ok {
 		addResult(decoded, "base64")
+		// PowerShell -EncodedCommand payloads decode from base64 into
+		// UTF-16LE: NUL-studded and unreadable until collapsed back to ASCII.
+		if utf16, ok := tryUTF16LEDecode(decoded); ok {
+			addResult(utf16, "utf16le")
+		}
 	}
 
 	// 3. Scan for embedded base64 blocks (only text without null bytes)
 	if len(data) <= 1024*1024 && bytes.IndexByte(data, 0) == -1 {
 		matches := base64Pattern.FindAll(data, 10)
 		for _, m := range matches {
-			if decoded, ok := tryBase64Decode(m); ok {
+			decoded, ok := tryBase64Decode(m)
+			if !ok {
+				// The regex run can swallow an assignment prefix ("stage=" +
+				// blob decode as one continuous run because '=' and alnum are
+				// in the base64 alphabet); retry after the first interior '='
+				// so staged blobs behind variable assignments still decode.
+				if eq := bytes.IndexByte(m, '='); eq > 0 && eq+1 < len(m) {
+					decoded, ok = tryBase64Decode(m[eq+1:])
+				}
+			}
+			if ok {
 				addResult(decoded, "base64")
+				if utf16, ok := tryUTF16LEDecode(decoded); ok {
+					addResult(utf16, "utf16le")
+				}
 			}
 		}
 
@@ -305,7 +329,125 @@ func extractDecodedCandidates(data []byte, maxBytes int64) []decodedCandidate {
 		}
 	}
 
+	// 9. Single-byte XOR brute-force over small candidates: a cheap
+	// printability sample filters keys first, so only promising keys get a
+	// full decode. Bounded to candidates <= maxXCandSize.
+	for _, cand := range results {
+		if len(cand.data) > maxXCandSize {
+			continue
+		}
+		for _, xr := range tryXORBruteForce(cand.data) {
+			addResult(xr.data, cand.layer+"/xor")
+		}
+	}
+
 	return results
+}
+
+// maxXCandSize bounds XOR brute-force input (256 keys with a 64-byte
+// printability sample per key before any full decode).
+const maxXCandSize = 8 * 1024
+
+// tryBzip2Decompress decompresses bzip2 payloads ("BZh" level + block magic).
+// stdlib compress/bzip2 is read-only, which is exactly what a scanner wants.
+func tryBzip2Decompress(data []byte, maxBytes int64) ([]byte, bool) {
+	if len(data) < 10 || string(data[:3]) != "BZh" {
+		return nil, false
+	}
+	// Block magic "1AY&SY" after the level digit (offset 4).
+	if string(data[4:10]) != "1AY&SY" {
+		return nil, false
+	}
+	zr := bzip2.NewReader(bytes.NewReader(data))
+	// LimitReader with headroom: an over-long decompression fails the cap.
+	decompressed, err := io.ReadAll(io.LimitReader(zr, maxBytes+1))
+	if err != nil || len(decompressed) == 0 || int64(len(decompressed)) > maxBytes {
+		return nil, false
+	}
+	return decompressed, true
+}
+
+// tryUTF16LEDecode collapses a UTF-16LE byte string (PowerShell
+// -EncodedCommand output) back to ASCII. Accepts an optional FF FE BOM.
+// Heuristic gate: even length, >= 55% NUL bytes at odd offsets, and lead
+// bytes mostly printable.
+func tryUTF16LEDecode(d []byte) ([]byte, bool) {
+	if len(d) < 16 || len(d)%2 != 0 {
+		return nil, false
+	}
+	body := d
+	if body[0] == 0xFF && body[1] == 0xFE {
+		body = body[2:]
+		if len(body) < 16 {
+			return nil, false
+		}
+	}
+	nuls, printable := 0, 0
+	pairs := len(body) / 2
+	for i := 0; i+1 < len(body); i += 2 {
+		lo, hi := body[i], body[i+1]
+		if hi == 0x00 {
+			nuls++
+			if lo >= 0x20 && lo < 0x7F {
+				printable++
+			}
+		}
+	}
+	if pairs == 0 || nuls*100/pairs < 55 || printable*100/pairs < 70 {
+		return nil, false
+	}
+	out := make([]byte, 0, pairs)
+	for i := 0; i+1 < len(body); i += 2 {
+		if body[i+1] == 0x00 {
+			out = append(out, body[i])
+		}
+	}
+	if len(out) < 16 {
+		return nil, false
+	}
+	return out, true
+}
+
+// xorHit is a decoded XOR candidate.
+type xorHit struct {
+	data []byte
+	key  byte
+}
+
+// tryXORBruteForce tries all 256 single-byte keys, filtering candidates by a
+// 64-byte printability sample before committing to a full decode, and
+// accepting only results that are printable AND carry an attack token
+// (otherwise every text blob matches key 0).
+func tryXORBruteForce(data []byte) []xorHit {
+	if len(data) < 16 {
+		return nil
+	}
+	sampleLen := len(data)
+	if sampleLen > 64 {
+		sampleLen = 64
+	}
+	var hits []xorHit
+	for key := 1; key < 256; key++ { // key 0 is identity
+		ok := true
+		for i := 0; i < sampleLen; i++ {
+			c := data[i] ^ byte(key)
+			if c != '\n' && c != '\t' && c != '\r' && (c < 0x20 || c > 0x7E) {
+				ok = false
+				break
+			}
+		}
+		if !ok {
+			continue
+		}
+		dec := make([]byte, len(data))
+		for i, b := range data {
+			dec[i] = b ^ byte(key)
+		}
+		if isTextLikeness(dec) && hasScriptAttackToken(dec) {
+			hits = append(hits, xorHit{data: dec, key: byte(key)})
+		}
+	}
+	return hits
 }
 
 // tryShellDequote normalizes bash concatenation and character escaping evasion:
@@ -414,7 +556,7 @@ func min(a, b int) int {
 	return b
 }
 
-// DecodeAndRescan progressively decodes up to 3 layers of obfuscation in memory and evaluates
+// DecodeAndRescan progressively decodes up to maxDecodeDepth (5) layers of obfuscation in memory and evaluates
 // whether the inner payload contains malicious scripts or stolen keys.
 func DecodeAndRescan(
 	ctx context.Context,

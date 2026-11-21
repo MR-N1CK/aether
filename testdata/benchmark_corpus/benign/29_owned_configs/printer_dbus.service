@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=com.example.Printer
+Exec=/usr/lib/cups/printer-daemon
+User=root

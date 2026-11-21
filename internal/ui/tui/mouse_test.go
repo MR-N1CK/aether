@@ -321,3 +321,37 @@ func TestVerdictGaugeEaseFill(t *testing.T) {
 		t.Fatalf("animating gauge fill %d must be less than settled %d at t=0", justStarted, full)
 	}
 }
+
+func TestDashFeedGeom_ExpandedRowMatchesRender(t *testing.T) {
+	m := mouseTestModel(t, 134, 40)
+	m.state = stateDashboard
+	m.selectedIndex = 0
+	list := m.currentList()
+	if len(list) < 3 {
+		t.Fatalf("test model expects >= 3 findings, got %d", len(list))
+	}
+	m.expandedKey = feedRowKey(list[0])
+
+	g := m.dashFeedGeom()
+	if g.rowEndY[0] <= g.rowY[0]+g.rowStride {
+		t.Fatalf("expanded row 0 must occupy more than one stride (span %d)", g.rowEndY[0]-g.rowY[0])
+	}
+
+	// Rendered row 2 must sit exactly where the expansion-aware geometry says.
+	frame := m.View()
+	lines := strings.Split(frame, "\n")
+	want := list[2].Path
+	found := -1
+	for i, ln := range lines {
+		if strings.Contains(ln, want) {
+			found = i
+			break
+		}
+	}
+	if found < 0 {
+		t.Fatalf("row 2 path %q not found in rendered frame", want)
+	}
+	if found != g.rowY[2] {
+		t.Fatalf("rendered row 2 at line %d, geometry says %d", found, g.rowY[2])
+	}
+}

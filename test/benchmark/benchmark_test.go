@@ -39,6 +39,13 @@ func TestRunDetectionBenchmark(t *testing.T) {
 
 	metrics := calc.CalculateMetrics(cases, results)
 
+	// CI accuracy gate: corpus-level precision floor. The per-case benign
+	// zero-FP invariant catches individual regressions; this catches systemic
+	// drift once the corpus scales into the hundreds of cases.
+	if metrics.Precision < 0.95 {
+		t.Fatalf("corpus precision %.2f%% below the 95%% gate (TP=%d FP=%d)", metrics.Precision*100, metrics.TruePositives, metrics.FalsePositives)
+	}
+
 	rep := benchmark.BenchmarkReport{
 		Timestamp:  time.Now().UTC().Format(time.RFC3339),
 		Version:    "1.0.0",

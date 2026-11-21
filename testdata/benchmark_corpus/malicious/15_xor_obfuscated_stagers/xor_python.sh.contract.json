@@ -1,0 +1,16 @@
+{
+  "id": "MAL-XOR-408",
+  "name": "XOR-Obfuscated Stager Payload",
+  "category": "MALICIOUS",
+  "subcategory": "15_xor_obfuscated_stagers",
+  "target_path": "xor_python.sh",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "MALICIOUS",
+    "allowed_severities": [
+      "ALERT"
+    ],
+    "evidence_strength": "StrengthDirect",
+    "min_confidence": "HIGH"
+  }
+}

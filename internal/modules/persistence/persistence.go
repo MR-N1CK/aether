@@ -148,6 +148,11 @@ func (m *Module) Run(ctx context.Context, cfg *config.Config, rep report.Reporte
 		{"loader", CheckLoader},
 		{"pam", CheckPAM},
 		{"hooks", CheckOtherHooks},
+		{"extended-hooks", CheckExtendedOnDemandHooks},
+		{"boot-chain", CheckBootChain},
+		{"network-tamper", CheckNetworkTamper},
+		{"firewall", CheckFirewallPersistence},
+		{"ssh-extras", CheckSSHExtras},
 	}
 
 	startTime := time.Now()

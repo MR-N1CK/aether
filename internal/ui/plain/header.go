@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 
+	"aether/internal/report"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/mattn/go-runewidth"
 
@@ -66,25 +67,25 @@ func RenderScanHeader(w io.Writer, ev events.ScanStarted, th *theme.Theme) {
 	// Rich Lipgloss Box Header
 	titleStyle := lipgloss.NewStyle().
 		Bold(true).
-		Foreground(lipgloss.Color("#22D3EE"))
+		Foreground(lipgloss.Color(report.PaletteAccentHex))
 
 	subStyle := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#8B949E"))
+		Foreground(lipgloss.Color(report.PaletteTextFaintHex))
 
 	keyStyle := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#22D3EE")).
+		Foreground(lipgloss.Color(report.PaletteAccentHex)).
 		Bold(true)
 
 	valStyle := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#F0F6FC"))
+		Foreground(lipgloss.Color(report.PaletteTextHiHex))
 
 	modeLabel := strings.ToUpper(ev.Mode) + " HUNT"
 	if ev.Mode == "full" {
 		modeLabel = "FULL REAL-WORLD AUDIT"
 	}
 	badgeMode := lipgloss.NewStyle().
-		Background(lipgloss.Color("#0E7490")).
-		Foreground(lipgloss.Color("#FFFFFF")).
+		Background(lipgloss.Color(report.PaletteNoticeDimHex)).
+		Foreground(lipgloss.Color(report.PaletteTextHiHex)).
 		Padding(0, 1).
 		Bold(true).
 		Render(modeLabel)
@@ -111,7 +112,7 @@ func RenderScanHeader(w io.Writer, ev events.ScanStarted, th *theme.Theme) {
 
 	card := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("#22D3EE")).
+		BorderForeground(lipgloss.Color(report.PaletteAccentHex)).
 		Padding(0, 2).
 		MarginBottom(1).
 		Render(boxContent)

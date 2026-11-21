@@ -453,6 +453,19 @@
     updateSortIndicators();
   }
 
+  var tableRenderPending = false;
+  function scheduleTableRender() {
+    // 150ms trailing debounce for the free-text search: with up to 5,000
+    // findings, rebuilding every row on each keystroke janks typing. Sort
+    // clicks, pills, selects, and chip clicks render immediately.
+    if (tableRenderPending) return;
+    tableRenderPending = true;
+    setTimeout(function() {
+      tableRenderPending = false;
+      renderTable();
+    }, 150);
+  }
+
   function renderTable() {
     clearChildren(tbody);
 
@@ -915,7 +928,7 @@
   if (searchInput) {
     searchInput.addEventListener('input', function() {
       currentSearch = (searchInput.value || '').trim();
-      renderTable();
+      scheduleTableRender();
     });
   }
 
@@ -1132,10 +1145,10 @@
 
     function addNode(id, label, type, severity, queryTerm) {
       if (nodeMap[id]) return nodeMap[id];
-      var color = '#8b5cf6';
+      var color = getComputedStyle(document.documentElement).getPropertyValue('--accent-2').trim() || '#22d3ee';
       var r = 10;
       if (type === 'host') {
-        color = '#8b5cf6'; r = 16;
+        color = getComputedStyle(document.documentElement).getPropertyValue('--accent-2').trim() || '#22d3ee'; r = 16;
       } else if (type === 'process') {
         color = '#38bdf8'; r = 12;
       } else if (type === 'socket') {
@@ -1239,6 +1252,29 @@
     var hoveredNode = null;
     var pulseFrame = 0;
 
+    // Depth-of-field: BFS graph depth from the host node drives a restrained
+    // focus gradient — primary actors (host + direct children) stay crisp,
+    // distant satellites recede (dimmer labels, tighter halos).
+    var nodeDepth = {};
+    (function computeDepths() {
+      var adj = {};
+      links.forEach(function(l) {
+        (adj[l.source] = adj[l.source] || []).push(l.target);
+        (adj[l.target] = adj[l.target] || []).push(l.source);
+      });
+      var queue = ['host'];
+      nodeDepth['host'] = 0;
+      while (queue.length) {
+        var cur = queue.shift();
+        (adj[cur] || []).forEach(function(nb) {
+          if (nodeDepth[nb] === undefined) {
+            nodeDepth[nb] = nodeDepth[cur] + 1;
+            queue.push(nb);
+          }
+        });
+      }
+    })();
+
     function renderGraph() {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       pulseFrame += 0.03;
@@ -1259,8 +1295,10 @@
         ctx.beginPath();
         ctx.moveTo(s.x, s.y);
         ctx.lineTo(t.x, t.y);
-        ctx.strokeStyle = 'rgba(139, 92, 246, 0.22)';
-        ctx.lineWidth = 1.2;
+        var linkDepth = Math.min(nodeDepth[l.source] === undefined ? 2 : nodeDepth[l.source],
+                                 nodeDepth[l.target] === undefined ? 2 : nodeDepth[l.target]);
+        ctx.strokeStyle = linkDepth >= 2 ? 'rgba(34, 211, 238, 0.12)' : 'rgba(34, 211, 238, 0.20)';
+        ctx.lineWidth = linkDepth >= 2 ? 0.9 : 1.2;
         ctx.stroke();
 
         // Animated packet dot
@@ -1278,13 +1316,15 @@
         var isHovered = (hoveredNode && hoveredNode.id === n.id);
         var r = isHovered ? n.r + 4 : n.r;
 
-        // Outer Glow
-        var grad = ctx.createRadialGradient(n.x, n.y, r * 0.5, n.x, n.y, r * 2.2);
+        // Outer Glow — tighter and dimmer for depth >= 2 satellites
+        var depth = nodeDepth[n.id] === undefined ? 2 : nodeDepth[n.id];
+        var haloR = depth >= 2 ? r * 1.5 : r * 2.2;
+        var grad = ctx.createRadialGradient(n.x, n.y, r * 0.5, n.x, n.y, haloR);
         grad.addColorStop(0, n.color);
         grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
         ctx.fillStyle = grad;
         ctx.beginPath();
-        ctx.arc(n.x, n.y, r * 2.2, 0, 2 * Math.PI);
+        ctx.arc(n.x, n.y, haloR, 0, 2 * Math.PI);
         ctx.fill();
 
         // Node Body
@@ -1296,8 +1336,8 @@
         ctx.lineWidth = isHovered ? 2.5 : 1;
         ctx.stroke();
 
-        // Node Label
-        ctx.fillStyle = isHovered ? '#ffffff' : '#c7d2fe';
+        // Node Label — depth-of-field: distant satellites recede
+        ctx.fillStyle = isHovered ? '#ffffff' : (depth >= 2 ? 'rgba(199, 210, 254, 0.62)' : '#c7d2fe');
         ctx.font = (isHovered ? 'bold 11px' : '10px') + ' -apple-system, monospace';
         ctx.textAlign = 'center';
         var displayLbl = n.label.length > 20 ? n.label.slice(0, 18) + '…' : n.label;

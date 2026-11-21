@@ -22,6 +22,21 @@ const (
 	PaletteNoticeDimHex  = "#0284C7"
 	PaletteSafeDimHex    = "#059669"
 	PaletteInfoDimHex    = "#475569"
+
+	// Aurora surface & typography tokens shared by the plain ANSI surface.
+	// Hue contract: teal/cyan accents only — violet was retired with the
+	// Deep Ocean Teal palette and must not return.
+	PaletteAccentHex    = "#22D3EE" // bright cyan — accents, spinners, commands
+	PaletteTextHiHex    = "#F0F6FC" // primary headline ink
+	PaletteTextBaseHex  = "#E6EDF7" // body ink
+	PaletteTextMidHex   = "#C9D6E8" // secondary ink (rule names, values)
+	PaletteTextLowHex   = "#94A3B8" // tertiary ink (keys, dims)
+	PaletteTextFaintHex = "#8B949E" // faint ink (banner sub-lines)
+	PaletteSurfaceHex   = "#24334F" // raised evidence surface (highlight bg)
+	PaletteDividerHex   = "#334155" // hairline divider ink
+	PaletteHighlightHex = "#FDE047" // evidence highlight ink
+	PaletteRemediateHex = "#4ADE80" // remediation / action ink
+	PaletteRoseTintHex  = "#FDA4AF" // alert-tinted secondary ink
 )
 
 // SeverityHex maps a severity to its canonical palette color.

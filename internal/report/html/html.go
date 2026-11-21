@@ -268,7 +268,7 @@ func RenderStackedCoverageSVG(cov events.CoverageStats, width, height int) strin
 	}{
 		{"Inspected", inspected, "#34d399"},
 		{"Permission Denied", perm, "#fbbf24"},
-		{"Oversize", oversize, "#8b5cf6"},
+		{"Oversize", oversize, "#22d3ee"},
 		{"Excluded / Other", excluded, "#64748b"},
 	}
 

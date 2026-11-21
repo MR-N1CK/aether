@@ -1,0 +1,17 @@
+{
+  "id": "BENIGN-SSH-457",
+  "name": "Benign ssh rc (umask only)",
+  "category": "BENIGN",
+  "subcategory": "33_benign_ssh_extras",
+  "target_path": "sshrc",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "SAFE",
+    "allowed_severities": [
+      "INFO",
+      "NOTICE"
+    ],
+    "evidence_strength": "StrengthContextual",
+    "min_confidence": "LOW"
+  }
+}

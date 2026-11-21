@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -12,7 +13,12 @@ import (
 	"strings"
 
 	"aether/internal/report"
+	"aether/internal/safeopen"
 )
+
+// maxTracefsReadBytes bounds tracefs pseudofile reads. kprobe_events grows with
+// host tracing activity, so the read is capped regardless of apparent file size.
+const maxTracefsReadBytes int64 = 4 << 20 // 4 MiB
 
 // CheckEBPFProbes inspects tracefs kprobe_events/uprobe_events and pinned bpffs objects
 // in /sys/fs/bpf for persistent kernel hooks and stealth interceptors.
@@ -62,8 +68,17 @@ func CheckEBPFProbes(ctx context.Context, rootFS, sysRoot string, cov *KernelCov
 	checkTraceFile := func(candidates []string, probeType string) {
 		for _, cand := range candidates {
 			hostPath := resolvePath(cand)
-			data, err := os.ReadFile(hostPath)
+			// Forensic-safe open: O_NOFOLLOW (no symlink traversal on suspect media),
+			// O_NOATIME (no access-time updates), O_NONBLOCK (no FIFO hang). Tracefs
+			// pseudofiles report stat.Size == 0 and are read via a bounded LimitReader
+			// per the kernel-pseudofs boundary rule in AGENTS.md §1.3.
+			fd, err := safeopen.OpenRegularReadOnly(hostPath, maxTracefsReadBytes)
 			if err != nil {
+				continue
+			}
+			data, readErr := io.ReadAll(io.LimitReader(fd, maxTracefsReadBytes))
+			_ = fd.Close()
+			if readErr != nil {
 				continue
 			}
 			scanner := bufio.NewScanner(bytes.NewReader(data))

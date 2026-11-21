@@ -1,0 +1,17 @@
+{
+  "id": "BENIGN-ADMIN2-469",
+  "name": "Lsmod Report Script",
+  "category": "BENIGN",
+  "subcategory": "36_admin_variants2",
+  "target_path": "lsmod_report.sh",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "SAFE",
+    "allowed_severities": [
+      "INFO",
+      "NOTICE"
+    ],
+    "evidence_strength": "StrengthContextual",
+    "min_confidence": "LOW"
+  }
+}

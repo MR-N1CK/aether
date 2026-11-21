@@ -23,6 +23,10 @@ type HeuristicMatch struct {
 	Score     int
 	Severity  report.Severity
 	Truncated bool
+	// C2Endpoints carries statically extracted C2 targets (ip:port) from ELF
+	// behavioral analysis so the inspect pipeline can cross-match them
+	// against the registered IP IOC feed.
+	C2Endpoints []string
 	// Corroboration lists independent in-file aggravation signals (e.g.
 	// "elf_upx_packed", "elf_high_entropy_code", "elf_volatile_path") that
 	// co-occur with this match. The inspector escalates the finding to
@@ -958,7 +962,11 @@ func evaluateScriptChunk(cleaned string, data []byte, isDoc, isTest, isInTemp bo
 
 func evaluateScriptChunkRaw(cleaned string, data []byte, isDoc, isTest, isInTemp bool, cfg *config.Config) []*HeuristicMatch {
 
-	// If documentation metadata outside volatile temp directories, suppress non-critical dropper/server/exfil text examples
+	// If documentation metadata outside volatile temp directories, suppress non-critical text examples.
+	// Documentation files (.md/.rst/.txt, dist-info) are a live staging channel for droppers, webshells,
+	// exfil tooling, and linker hooks — those families are critical signals and always fire here. Pure
+	// docs that do trip them remain verdict-safe via the doc_metadata context profile (DetermineVerdict),
+	// so visibility is gained without escalating benign install documentation.
 	if isDoc && !isInTemp {
 		hasCriticalSignal := (bytes.Contains(data, []byte("/proc/")) && reProcHiding.Match(data)) ||
 			((bytes.Contains(data, []byte("s_client")) || bytes.Contains(data, []byte("mkfifo"))) && reOpenSSLRevShell.Match(data)) ||
@@ -968,7 +976,13 @@ func evaluateScriptChunkRaw(cleaned string, data []byte, isDoc, isTest, isInTemp
 			((bytes.Contains(data, []byte("socket")) || bytes.Contains(data, []byte("os.dup2")) || bytes.Contains(data, []byte("pty.spawn"))) && reInlineScriptRev.Match(data)) ||
 			((bytes.Contains(data, []byte("Fernet")) || bytes.Contains(data, []byte("fernet")) || bytes.Contains(data, []byte("Cipher")) || bytes.Contains(data, []byte("cipher")) || bytes.Contains(data, []byte("AES")) || bytes.Contains(data, []byte("ChaCha20"))) && reRansomwareScript.Match(data)) ||
 			((bytes.Contains(data, []byte("pwsh")) || bytes.Contains(data, []byte("powershell"))) && rePowerShellEncoded.Match(data)) ||
-			((bytes.Contains(data, []byte("pam_exec")) || bytes.Contains(data, []byte("pam_script"))) && rePamExecHook.Match(data))
+			((bytes.Contains(data, []byte("pam_exec")) || bytes.Contains(data, []byte("pam_script"))) && rePamExecHook.Match(data)) ||
+			((bytes.Contains(data, []byte("curl")) || bytes.Contains(data, []byte("wget")) || bytes.Contains(data, []byte("fetch")) || bytes.Contains(data, []byte("aria2c"))) && reDownloadAndExec.Match(data)) ||
+			(bytes.Contains(data, []byte("$_")) && reWebshellGeneric.Match(data)) ||
+			((bytes.Contains(data, []byte("password")) || bytes.Contains(data, []byte("pass")) || bytes.Contains(data, []byte("shell")) || bytes.Contains(data, []byte("b374k")) || bytes.Contains(data, []byte("wso")) || bytes.Contains(data, []byte("c99")) || bytes.Contains(data, []byte("r57")) || bytes.Contains(data, []byte("weevely")) || bytes.Contains(data, []byte("alfa")) || bytes.Contains(data, []byte("$_"))) && reWebshellTraits.Match(data)) ||
+			((bytes.Contains(data, []byte("bind")) || bytes.Contains(data, []byte("listen"))) && reExfilServer.Match(data)) ||
+			((bytes.Contains(data, []byte("rclone")) || bytes.Contains(data, []byte("mega")) || bytes.Contains(data, []byte("s3")) || bytes.Contains(data, []byte("gsutil")) || bytes.Contains(data, []byte("gcloud")) || bytes.Contains(data, []byte("azcopy")) || bytes.Contains(data, []byte("s5cmd")) || bytes.Contains(data, []byte("transfer.sh")) || bytes.Contains(data, []byte("file.io")) || bytes.Contains(data, []byte("bashupload")) || bytes.Contains(data, []byte("catbox")) || bytes.Contains(data, []byte("0x0.st"))) && reCloudExfilTool.Match(data)) ||
+			((bytes.Contains(data, []byte("LD_")) || bytes.Contains(data, []byte("ld.so"))) && linkerHookMatch(data))
 
 		if !hasCriticalSignal {
 			return nil
@@ -1242,6 +1256,10 @@ func CheckTrojanedPackageBinary(path string, actualMD5 string, actualSHA256 stri
 		"/lib64",
 		"/lib32",
 		"/boot",
+		// Package data/scripts under /usr/share are digest-verified too — reachable
+		// via the pkgdb lazy per-package digest fallback (no resident cost).
+		// /etc is intentionally absent: admin-edited conffiles would false-alert.
+		"/usr/share",
 	}
 	inSystemDir := false
 	for _, sysDir := range systemDirs {

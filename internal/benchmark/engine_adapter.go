@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"aether/internal/config"
+	"aether/internal/ioc"
 	"aether/internal/modules/network"
 	"aether/internal/modules/process"
 	"aether/internal/pkgdb"
@@ -25,6 +27,7 @@ import (
 type EngineAdapter struct {
 	cfg        *config.Config
 	yaraEngine yara.Engine
+	iocEngine  ioc.Engine
 }
 
 // NewEngineAdapter creates an adapter for running detection routines.
@@ -36,9 +39,15 @@ func NewEngineAdapter(cfg *config.Config) *EngineAdapter {
 	if yEngine != nil {
 		_ = yEngine.LoadRules(nil)
 	}
+	iocEng, err := ioc.NewEngine(cfg, nil)
+	if err == nil {
+		_ = iocEng.LoadBuiltin()
+	}
+
 	return &EngineAdapter{
 		cfg:        cfg,
 		yaraEngine: yEngine,
+		iocEngine:  iocEng,
 	}
 }
 
@@ -105,6 +114,39 @@ func (a *EngineAdapter) ScanCase(c BenchmarkCorpusCase, pkgDB pkgdb.PackageDB) (
 		findings = append(findings, f)
 	}
 
+	// Phase-2 breadth: archive member scanning + registered domain
+	// references mirror the inspect pipeline so corpus cases exercise them.
+	if archiveMatches := scanner.ScanArchiveMembersForTest(path, data, a.cfg, pkgDB); len(archiveMatches) > 0 {
+		for _, am := range archiveMatches {
+			f := &report.Finding{
+				Path:     path,
+				RuleName: am.Name,
+				Reason:   am.Reason,
+				Severity: am.Severity,
+			}
+			report.DetermineVerdict(f, pkgDB, isExec, false, false, nil)
+			report.PopulateFindingDetails(f)
+			findings = append(findings, f)
+		}
+	}
+
+	if a.iocEngine != nil {
+		if dm := a.iocEngine.CheckContentDomains(data); dm != nil {
+			f := &report.Finding{
+				Path:     path,
+				RuleName: dm.RuleName,
+				Reason:   dm.Reason,
+				Severity: dm.Severity,
+			}
+			report.DetermineVerdict(f, pkgDB, isExec, false, false, nil)
+			report.PopulateFindingDetails(f)
+			findings = append(findings, f)
+		}
+	}
+
+	if os.Getenv("AETHER_BENCH_DEBUG") != "" {
+		fmt.Fprintf(os.Stderr, "DBG %s: pre-decode findings=%d\n", path, len(findings))
+	}
 	if match, _ := scanner.DecodeAndRescan(context.Background(), path, data, pkgDB, a.cfg, nil); match != nil {
 		f := &report.Finding{
 			Path:       path,

@@ -1,0 +1,19 @@
+{
+  "id": "MAL-ARC-410",
+  "name": "Zip Bundle Staging Bash Dropper",
+  "category": "MALICIOUS",
+  "subcategory": "16_archive_staged_payloads",
+  "target_path": "bundle_drop.zip",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "MALICIOUS",
+    "allowed_severities": [
+      "ALERT"
+    ],
+    "evidence_strength": "StrengthDirect",
+    "min_confidence": "HIGH",
+    "expected_rules": [
+      "Script_Reverse_Shell_Interactive"
+    ]
+  }
+}

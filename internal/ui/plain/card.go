@@ -112,7 +112,7 @@ func RenderFindingCard(w io.Writer, f report.Finding, th *theme.Theme) {
 	// Dynamic Color based on severity / verdict
 	var borderColor lipgloss.Color
 	var badgeBg lipgloss.Color
-	var badgeFg lipgloss.Color = lipgloss.Color("#FFFFFF")
+	var badgeFg lipgloss.Color = lipgloss.Color(report.PaletteTextHiHex)
 
 	// Canonical palette from internal/report/palette.go — sky means NOTICE,
 	// mint means SAFE, on every surface.
@@ -155,15 +155,15 @@ func RenderFindingCard(w io.Writer, f report.Finding, th *theme.Theme) {
 
 	titleStyle := lipgloss.NewStyle().
 		Bold(true).
-		Foreground(lipgloss.Color("#E6EDF7"))
+		Foreground(lipgloss.Color(report.PaletteTextBaseHex))
 
 	keyStyle := lipgloss.NewStyle().
 		Bold(true).
-		Foreground(lipgloss.Color("#94A3B8")).
+		Foreground(lipgloss.Color(report.PaletteTextLowHex)).
 		Width(12)
 
 	valStyle := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#C9D6E8"))
+		Foreground(lipgloss.Color(report.PaletteTextMidHex))
 
 	var lines []string
 	// Value-column wrapping keeps every line inside the terminal so the
@@ -235,7 +235,7 @@ func RenderFindingCard(w io.Writer, f report.Finding, th *theme.Theme) {
 			mitreParts = append(mitreParts, fmt.Sprintf("[%s %s]", m.Technique, m.TechniqueName))
 		}
 		mitreVal := strings.Join(mitreParts, " ")
-		mitreStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#A78BFA"))
+		mitreStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(report.PaletteAccentHex))
 		addKeyValue("MITRE:", mitreVal, wrapRender(mitreStyle.Render))
 	}
 
@@ -243,8 +243,8 @@ func RenderFindingCard(w io.Writer, f report.Finding, th *theme.Theme) {
 
 	if f.Evidence != "" {
 		evStyle := lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#FDE047")).
-			Background(lipgloss.Color("#24334F")).
+			Foreground(lipgloss.Color(report.PaletteHighlightHex)).
+			Background(lipgloss.Color(report.PaletteSurfaceHex)).
 			Padding(0, 1)
 		evWrapped := WrapWords(f.Evidence, valueW-2)
 		lines = append(lines, fmt.Sprintf("%s %s", keyStyle.Render("Evidence:"), evStyle.Render(evWrapped[0])))
@@ -254,7 +254,7 @@ func RenderFindingCard(w io.Writer, f report.Finding, th *theme.Theme) {
 	}
 
 	if len(f.Remediation) > 0 {
-		remStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#4ADE80"))
+		remStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(report.PaletteRemediateHex))
 		addKeyValue("Action:", f.Remediation[0], wrapRender(remStyle.Render))
 	}
 
@@ -316,24 +316,24 @@ func RenderExecutiveAssessmentCard(w io.Writer, ass realworld.ComprehensiveSyste
 	var color lipgloss.Color
 	switch ass.Posture {
 	case realworld.PostureHighRisk:
-		color = lipgloss.Color("#EF4444")
+		color = lipgloss.Color(report.PaletteAlertHex)
 	case realworld.PostureAttentionRequired:
-		color = lipgloss.Color("#F59E0B")
+		color = lipgloss.Color(report.PaletteWarningHex)
 	case realworld.PostureLimitedVisibility:
-		color = lipgloss.Color("#22D3EE")
+		color = lipgloss.Color(report.PaletteAccentHex)
 	default:
-		color = lipgloss.Color("#10B981")
+		color = lipgloss.Color(report.PaletteSafeHex)
 	}
 
 	badge := lipgloss.NewStyle().
 		Background(color).
-		Foreground(lipgloss.Color("#FFFFFF")).
+		Foreground(lipgloss.Color(report.PaletteTextHiHex)).
 		Bold(true).
 		Padding(0, 2).
 		Render(fmt.Sprintf("POSTURE: %s", ass.Posture))
 
-	keyStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#94A3B8")).Width(16)
-	valStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#E6EDF7"))
+	keyStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(report.PaletteTextLowHex)).Width(16)
+	valStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(report.PaletteTextBaseHex))
 
 	var lines []string
 	lines = append(lines, badge)
@@ -351,10 +351,10 @@ func RenderExecutiveAssessmentCard(w io.Writer, ass realworld.ComprehensiveSyste
 
 	if len(ass.NextActions) > 0 {
 		lines = append(lines, "")
-		lines = append(lines, lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#4ADE80")).Render("Action Recommendations:"))
+		lines = append(lines, lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(report.PaletteRemediateHex)).Render("Action Recommendations:"))
 		for _, act := range ass.NextActions {
-			pTag := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#FBBF24")).Render(fmt.Sprintf("[P%d]", act.Priority))
-			cmdTag := lipgloss.NewStyle().Foreground(lipgloss.Color("#22D3EE")).Render(act.Command)
+			pTag := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(report.PaletteWarningHex)).Render(fmt.Sprintf("[P%d]", act.Priority))
+			cmdTag := lipgloss.NewStyle().Foreground(lipgloss.Color(report.PaletteAccentHex)).Render(act.Command)
 			lines = append(lines, fmt.Sprintf("  • %s %-30s -> %s", pTag, act.Title, cmdTag))
 		}
 	}

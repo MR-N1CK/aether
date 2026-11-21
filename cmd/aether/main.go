@@ -87,6 +87,8 @@ type scanCmdFlags struct {
 	modules                    []string
 	fileTimeout                time.Duration
 	hashOversizeMax            int64
+	procRoot                   string
+	sysRoot                    string
 }
 
 func isTerminal() bool {
@@ -119,6 +121,8 @@ func attachScanFlags(cmd *cobra.Command, sFlags *scanCmdFlags) {
 	cmd.Flags().StringVar(&sFlags.iocFile, "ioc-file", "", "Custom single IOC signature file (.txt, .hashes, .ips, .yaml)")
 	cmd.Flags().StringVar(&sFlags.allowlist, "allowlist", "", "Path to trusted SHA256 allowlist file")
 	cmd.Flags().BoolVar(&sFlags.oneFileSystem, "one-file-system", false, "Do not cross filesystem mount boundaries (default on for --full)")
+	cmd.Flags().StringVar(&sFlags.procRoot, "proc-root", "", "Live /proc of the suspect host (bind mount or VM snapshot) — enables hidden-PID/LKM, kallsyms, and taint checks during cold-mount scans")
+	cmd.Flags().StringVar(&sFlags.sysRoot, "sys-root", "", "Live /sys of the suspect host (bind mount or VM snapshot) — enables kernel taint and eBPF probe checks during cold-mount scans")
 	cmd.Flags().StringVar(&sFlags.rulesDir, "rules-dir", "", "Custom directory containing YARA rules (*.yar, *.yara)")
 	cmd.Flags().StringVar(&sFlags.baselineFile, "baseline", "", "Baseline snapshot file: classify findings as UNCHANGED since the baseline or NEW (delta hunting mode)")
 	cmd.Flags().StringVar(&sFlags.baselineOut, "baseline-out", "", "Write a baseline snapshot of this scan's findings to the given JSON file")
@@ -169,6 +173,12 @@ func executeScan(cmd *cobra.Command, args []string, gFlags *globalFlags, sFlags 
 
 	if cmd.Flags().Changed("root") {
 		cfg.Scan.Root = filepath.Clean(sFlags.root)
+	}
+	if cmd.Flags().Changed("proc-root") {
+		cfg.Scan.KernelProcRoot = filepath.Clean(sFlags.procRoot)
+	}
+	if cmd.Flags().Changed("sys-root") {
+		cfg.Scan.KernelSysRoot = filepath.Clean(sFlags.sysRoot)
 	}
 	if cmd.Flags().Changed("exclude") {
 		cfg.Scan.Excludes = sFlags.excludes

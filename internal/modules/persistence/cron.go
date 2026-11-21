@@ -23,6 +23,7 @@ func CheckCron(ctx context.Context, rootFS string, cfg *config.Config, pkgDB pkg
 
 	cronPaths := []string{
 		"/etc/crontab",
+		"/etc/anacrontab",
 	}
 
 	cronDirs := []string{

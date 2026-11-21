@@ -1,0 +1,19 @@
+{
+  "id": "MAL-BZIP-401",
+  "name": "Bzip2-Wrapped Bash Reverse Shell",
+  "category": "MALICIOUS",
+  "subcategory": "13_bzip2_wrapped_payloads",
+  "target_path": "bz2_rev_plain.sh",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "MALICIOUS",
+    "allowed_severities": [
+      "ALERT"
+    ],
+    "evidence_strength": "StrengthDirect",
+    "min_confidence": "HIGH",
+    "expected_rules": [
+      "Script_Obfuscated_Payload"
+    ]
+  }
+}

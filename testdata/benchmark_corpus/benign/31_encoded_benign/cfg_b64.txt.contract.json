@@ -1,0 +1,17 @@
+{
+  "id": "BENIGN-ENC-450",
+  "name": "Encoded Benign Content",
+  "category": "BENIGN",
+  "subcategory": "31_encoded_benign",
+  "target_path": "cfg_b64.txt",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "SAFE",
+    "allowed_severities": [
+      "INFO",
+      "NOTICE"
+    ],
+    "evidence_strength": "StrengthContextual",
+    "min_confidence": "LOW"
+  }
+}

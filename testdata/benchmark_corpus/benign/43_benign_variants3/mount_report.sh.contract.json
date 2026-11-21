@@ -1,0 +1,17 @@
+{
+  "id": "BENIGN-ADMIN4-488",
+  "name": "Mount Report Script",
+  "category": "BENIGN",
+  "subcategory": "43_benign_variants3",
+  "target_path": "mount_report.sh",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "SAFE",
+    "allowed_severities": [
+      "INFO",
+      "NOTICE"
+    ],
+    "evidence_strength": "StrengthContextual",
+    "min_confidence": "LOW"
+  }
+}

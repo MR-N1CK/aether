@@ -210,3 +210,51 @@ are downgraded to `INFO` with the original severity recorded in metadata (`origi
 > sudo aether scan --full --trust-installed-pentest-tools=true
 > ```
 
+
+## 8. Known-Benign Path Suppression Schema (`configs/known_benign.yaml`)
+
+Known-benign rules suppress the ELF-in-temp heuristic for verified tooling
+cache paths. Hash, YARA, and path-IOC evaluation still run on every
+suppressed file. Rule fields:
+
+| Field | Meaning |
+|---|---|
+| `path_regex` | Anchored regex matched against the virtual file path (and its base name). |
+| `reason` | Human-readable justification, echoed on `Benign_Suppressed_File` INFO findings. |
+| `owner_matches_name_uid` | Regex must capture the owner UID from the path; it must equal the file's owner UID, otherwise the rule does not apply (fail-closed). |
+| `executable_only` | Rule suppresses only executable files. |
+| `non_executable_only` | Rule suppresses only non-executable files. |
+
+Masquerading defense: build-cache directories are only trusted for
+**non-executable artifacts**; executable files must additionally match the
+tool's canonical output layout (e.g. Go's `go-buildNNNN/bNNN/exe/`). A
+broad `^/tmp/go-build.*` rule would let an attacker stage a binary inside a
+poison-named cache directory and lose the strongest volatile-path signal.
+
+## 9. File Capability (`setcap`) Detection — native heuristics only
+
+File capabilities (`security.capability` xattr) are the modern replacement
+for SUID drops and bypass mode-bit heuristics entirely. Because YARA rules
+match file *content*, capability detection is structurally impossible in
+YARA — this check is native-only by design (the documented exception to the
+dual-engine rule in AGENTS.md §2):
+
+| Rule | Severity | Trigger |
+|---|---|---|
+| `Heuristic_File_Capability_Volatile` | ALERT 85 | Executable with any file capability in a volatile (`/tmp`, `/var/tmp`, `/dev/shm`, `/run`) or world-writable directory |
+| `Heuristic_File_Capability_Dangerous` | WARNING 70 | Unowned executable with dangerous bits (`cap_sys_admin`, `cap_sys_ptrace`, `cap_bpf`, `cap_dac_override`, `cap_setuid`, …) |
+| `Heuristic_File_Capability_Present` | NOTICE 35 | Any other file capability on an unowned executable |
+
+Package-managed executables (`ping`, `dumpcap`) are exempt via package
+grounding. The xattr is read with `Fgetxattr` on the already-open safeopen
+descriptor (no additional open, O_NOFOLLOW semantics inherited). MITRE:
+T1548.001 + T1068.
+
+## 10. Package Digest Grounding (`pkgdb`)
+
+Resident digest verification covers system binary paths plus `/boot`
+(kernel images and initramfs). `/usr/share` package scripts and data are
+verified through the **lazy per-package digest fallback**: when a file's
+digest is not resident, the owning package's `.md5sums` is loaded on demand
+(bounded cache). `/etc` is deliberately never digest-checked — admin-edited
+conffiles are expected and would false-alert every customized config.

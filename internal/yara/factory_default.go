@@ -43,3 +43,8 @@ var errYaraNotCompiledIn = constError("YARA-X engine is not compiled into this b
 type constError string
 
 func (e constError) Error() string { return string(e) }
+
+// StrictValidatorAvailable reports whether the strict YARA-X compiler is
+// compiled into this binary (used by the rules starter-pack builder to pick
+// its per-rule validation strategy).
+func StrictValidatorAvailable() bool { return false }

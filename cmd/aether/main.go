@@ -24,6 +24,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"aether/internal/config"
+	"aether/internal/rulespack"
 	"aether/internal/events"
 	"aether/internal/ioc"
 	"aether/internal/modules/persistence"
@@ -1039,6 +1040,60 @@ using the YARA-X engine, checking syntax, namespaces, and variables without runn
 			return nil
 		},
 	}
+	// Starter-pack builder: vetted community YARA rules with FP curation.
+	var spOut, spFile, spSource, spBenign string
+	var spMaxRules int
+	var spTimeoutSec int
+	starterPackCmd := &cobra.Command{
+		Use:   "starter-pack",
+		Short: "Build a vetted starter YARA ruleset from community packs (YARA-Forge Core)",
+		Long: `Downloads the YARA-Forge Core community pack (or a local --file), splits it into
+individual rules, validates every rule against the active engine, optionally filters
+false positives against a clean reference directory (--benign-dir), and writes a
+vetted starter-pack.yar plus an ATTRIBUTION.md manifest.
+
+Licensing: community rules carry their original licenses — review the source pack's
+LICENSE files before commercial redistribution.`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			res, err := rulespack.Build(cmd.Context(), config.NewDefaultConfig(), rulespack.Options{
+				SourceURL: spSource,
+				LocalFile: spFile,
+				OutDir:    spOut,
+				BenignDir: spBenign,
+				MaxRules:  spMaxRules,
+				Timeout:   time.Duration(spTimeoutSec) * time.Second,
+			})
+			if err != nil {
+				return err
+			}
+			fmt.Println("[AETHER] Starter pack build report:")
+			fmt.Printf("  Source:                    %s\n", res.Source)
+			fmt.Printf("  Raw rules:                 %d\n", res.RawRules)
+			fmt.Printf("  After dedupe:              %d\n", res.Deduped)
+			fmt.Printf("  Invalid dropped:           %d\n", res.Invalid)
+			fmt.Printf("  Benign-dir FP dropped:     %d\n", res.FPDropped)
+			fmt.Printf("  Rules written:             %d\n", res.Written)
+			fmt.Printf("  Pack file:                 %s\n", res.OutFile)
+			fmt.Printf("  Attribution:               %s\n", res.AttributionFile)
+			if len(res.DroppedNames) > 0 {
+				fmt.Println("\n[AETHER] Dropped rules:")
+				for _, n := range res.DroppedNames {
+					fmt.Printf("  [DROP] %s\n", n)
+				}
+			}
+			fmt.Printf("\n[AETHER] Next: scan with --rules-dir %s (root-owned dirs only — trust enforcement)\n", spOut)
+			return nil
+		},
+	}
+	starterPackCmd.Flags().StringVar(&spOut, "out", "", "Output directory for starter-pack.yar + ATTRIBUTION.md (required)")
+	starterPackCmd.Flags().StringVar(&spFile, "file", "", "Local pack file (.zip or .yar) — offline mode, skips download")
+	starterPackCmd.Flags().StringVar(&spSource, "source-url", "", fmt.Sprintf("Override pack URL (default: %s)", rulespack.DefaultSourceURL))
+	starterPackCmd.Flags().StringVar(&spBenign, "benign-dir", "", "Clean reference directory: rules that fire on it are dropped (FP curation)")
+	starterPackCmd.Flags().IntVar(&spMaxRules, "max-rules", 0, "Cap the number of written rules (0 = unlimited)")
+	starterPackCmd.Flags().IntVar(&spTimeoutSec, "timeout", 300, "Download timeout in seconds")
+	_ = starterPackCmd.MarkFlagRequired("out")
+	rulesCmd.AddCommand(starterPackCmd)
+
 	rulesCmd.AddCommand(validateCmd)
 
 	// Threat intelligence command

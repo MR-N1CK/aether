@@ -258,3 +258,34 @@ verified through the **lazy per-package digest fallback**: when a file's
 digest is not resident, the owning package's `.md5sums` is loaded on demand
 (bounded cache). `/etc` is deliberately never digest-checked — admin-edited
 conffiles are expected and would false-alert every customized config.
+
+## 11. Starter Pack Automation (`aether rules starter-pack`)
+
+Phase-2+ automation builds a **vetted starter ruleset** from the community
+ecosystem in one command:
+
+```bash
+# Download YARA-Forge Core, validate + write starter-pack.yar + ATTRIBUTION.md
+aether rules starter-pack --out /etc/aether/rules/starter
+
+# False-positive curation: rules that fire on a clean reference dir are dropped
+aether rules starter-pack --out /etc/aether/rules/starter --benign-dir /path/to/clean-host-sample
+
+# Offline mode with a locally downloaded pack
+aether rules starter-pack --file ~/Downloads/yara-forge-rules-core.zip --out ...
+
+# Cap the pack size (deterministic, alphabetical order)
+aether rules starter-pack --out ... --max-rules 2000
+```
+
+Pipeline: download (magic-detected zip/unpack) → split into individual rules
+(brace/comment/string-aware splitter) → dedupe → per-rule validation
+(**strict YARA-X compile** when built with `-tags yara`; lenient fallback
+parse otherwise — the chosen validator is reported) → benign-dir FP filter
+→ deterministic cap → `starter-pack.yar` + `ATTRIBUTION.md` (provenance,
+counts, full drop list).
+
+Measured: YARA-Forge Core (2026-11 pack) yields **4308 deduplicated rules**;
+the built pack loads through the dual engine and detects fixture malware
+with community signatures. Licensing: rules carry their original licenses —
+review the source pack LICENSE files before commercial redistribution.

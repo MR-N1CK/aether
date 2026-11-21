@@ -32,3 +32,8 @@ func ValidateRulesDir(dir string) (*ValidationResult, error) {
 func SignatureEngineKind() string {
 	return "yara-x"
 }
+
+// StrictValidatorAvailable reports whether the strict YARA-X compiler is
+// compiled into this binary (used by the rules starter-pack builder to pick
+// its per-rule validation strategy).
+func StrictValidatorAvailable() bool { return true }

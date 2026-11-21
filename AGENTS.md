@@ -75,6 +75,7 @@ When introducing new heuristic patterns or YARA signatures:
 
 ### 1. Language & Communication
 - **Multilingual Comprehension**: Understand instructions and concepts expressed in **Hinglish, Hindi, or English**.
+- **English is the default and only output language**: ALL responses — headings, prose, lists, code comments, commit messages, and report narratives — MUST be written in professional technical English, regardless of the language of the user's prompt. Never switch languages mid-response. Hinglish/Hindi input affects comprehension only, never output language.
 - Respond with clear, professional technical English while honoring vocabulary and intent from Hinglish/Hindi prompts.
 
 ### 2. Architecture-First & Investigation

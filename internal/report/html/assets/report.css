@@ -832,3 +832,43 @@ th[aria-sort="ascending"] .th-sort-ind, th[aria-sort="descending"] .th-sort-ind 
 [data-theme="light"] .cd-mininav a.active {
   color: #0e7490; border-left-color: #0e7490; background: rgba(14, 116, 144, 0.08);
 }
+
+
+/* -- 26. Command Deck 2.0: timing bars, coverage pill, a11y ---------------------- */
+.timing-item { position: relative; overflow: hidden; }
+.timing-bar {
+  position: absolute; left: 0; bottom: 0; height: 3px; border-radius: 2px;
+  background: linear-gradient(90deg, rgba(14, 116, 144, 0.55), rgba(34, 211, 238, 0.75));
+  transition: width 600ms var(--ease-out);
+}
+.attack-coverage {
+  font-family: var(--font-mono); font-size: 11px; font-weight: 800;
+  letter-spacing: 0.08em; color: var(--accent-2);
+  padding: 6px 12px; border: 1px solid rgba(34, 211, 238, 0.35);
+  border-radius: 999px; background: rgba(34, 211, 238, 0.08);
+}
+:root:focus-visible, :focus-visible {
+  outline: 2px solid var(--accent-2); outline-offset: 2px;
+}
+@media (prefers-contrast: more) {
+  :root {
+    --glass-border: rgba(255, 255, 255, 0.4);
+    --glass-border-lit: rgba(34, 211, 238, 0.8);
+    --text-low: #b8c4d4;
+  }
+  .badge, .btn-tech-chip { border-width: 2px; }
+}
+.skeleton {
+  background: linear-gradient(90deg, rgba(34, 211, 238, 0.06) 25%,
+    rgba(34, 211, 238, 0.14) 50%, rgba(34, 211, 238, 0.06) 75%);
+  background-size: 200% 100%;
+  animation: skeleton-shimmer 1.2s ease-in-out infinite;
+  border-radius: 8px;
+}
+@keyframes skeleton-shimmer {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton { animation: none; }
+}

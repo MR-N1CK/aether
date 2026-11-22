@@ -566,6 +566,11 @@
         currentFilteredIndex = idx;
         renderDrawerFinding(f);
         openDrawer();
+        // Deep link: the drawer state is reflected in the URL so a dossier
+        // can be shared/bookmarked and browser back closes it.
+        if (f.path) {
+          try { history.replaceState(null, '', '#finding-' + encodeURIComponent(f.path)); } catch (e) { /* noop */ }
+        }
       }
 
       tr.addEventListener('click', onRowSelect);
@@ -952,6 +957,77 @@
     });
   });
 
+  // ATT&CK coverage metric: distinct techniques observed vs the rendered
+  // matrix, injected into the matrix header.
+  (function buildAttackCoverage() {
+    var chips = document.querySelectorAll('.btn-tech-chip');
+    if (!chips.length) return;
+    var tactics = {};
+    chips.forEach(function(c) {
+      var tactic = c.getAttribute('data-tactic') || '';
+      if (tactic) tactics[tactic] = true;
+    });
+    var head = document.querySelector('.mitre-matrix-header');
+    if (!head) return;
+    var pill = document.createElement('div');
+    pill.className = 'attack-coverage';
+    pill.textContent = 'COVERAGE: ' + chips.length + ' techniques across ' +
+      Object.keys(tactics).length + ' tactics';
+    head.appendChild(pill);
+  })();
+
+  // Per-module timing bars: parse the duration breakdown values ("1.2s",
+  // "850ms", "2m5s") and render a proportional bar behind each label.
+  function parseDurationMs(text) {
+    var m = String(text || '').match(/^(?:(\d+)m\s*)?(?:(\d+(?:\.\d+)?)s)?(?:(\d+)ms)?$/);
+    if (!m) return null;
+    var ms = 0;
+    if (m[1]) ms += parseInt(m[1], 10) * 60000;
+    if (m[2]) ms += parseFloat(m[2], 10) * 1000;
+    if (m[3]) ms += parseInt(m[3], 10);
+    return ms > 0 ? ms : null;
+  }
+  (function buildTimingBars() {
+    var grid = document.querySelector('.posture-timing .timing-grid');
+    if (!grid) return;
+    var items = grid.querySelectorAll('.timing-item');
+    var maxMs = 0, values = [];
+    for (var i = 0; i < items.length; i++) {
+      var val = items[i].querySelector('.timing-val');
+      var ms = parseDurationMs(val ? val.textContent : '');
+      values.push(ms);
+      if (ms && ms > maxMs) maxMs = ms;
+    }
+    if (!maxMs) return;
+    for (var j = 0; j < items.length; j++) {
+      var pct = values[j] ? Math.round((values[j] / maxMs) * 100) : 0;
+      var bar = document.createElement('div');
+      bar.className = 'timing-bar';
+      bar.style.width = Math.max(pct, 2) + '%';
+      items[j].appendChild(bar);
+    }
+  })();
+
+  // Deep-link handling: #finding-<encoded path> opens that dossier directly
+  // (shareable/bookmarkable) and browser-back closes it via hashchange.
+  function openFindingFromHash() {
+    var h = location.hash || '';
+    if (h.indexOf('#finding-') !== 0) return;
+    var path;
+    try { path = decodeURIComponent(h.slice('#finding-'.length)); } catch (e) { return; }
+    for (var i = 0; i < allFindings.length; i++) {
+      if (allFindings[i].path === path) {
+        activeRow = null;
+        currentFilteredIndex = i;
+        renderDrawerFinding(allFindings[i]);
+        openDrawer();
+        return;
+      }
+    }
+  }
+  window.addEventListener('hashchange', openFindingFromHash);
+  openFindingFromHash();
+
   // Initial table render
   bindSortableHeaders();
   renderTable();
@@ -1275,9 +1351,20 @@
       }
     })();
 
+    // Viewport transform: zoom (wheel) and pan (drag on empty space) act on
+    // a view matrix applied at render time only — physics keeps world coords.
+    var view = { x: 0, y: 0, s: 1 };
+
+    function screenToWorld(sx, sy) {
+      return { x: (sx - view.x) / view.s, y: (sy - view.y) / view.s };
+    }
+
     function renderGraph() {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       pulseFrame += 0.03;
+      ctx.save();
+      ctx.translate(view.x, view.y);
+      ctx.scale(view.s, view.s);
 
       if (totalChildren === 0) {
         ctx.fillStyle = '#10b981';
@@ -1344,12 +1431,16 @@
         ctx.fillText(displayLbl, n.x, n.y + r + 13);
       });
 
+      ctx.restore();
       requestAnimationFrame(renderGraph);
     }
     requestAnimationFrame(renderGraph);
 
-    // Canvas Mouse Interaction
+    // Canvas Mouse Interaction (screen coords -> world coords via the view
+    // transform so hover/click stay correct at any zoom level)
     function getNodeAt(x, y) {
+      var w = screenToWorld(x, y);
+      x = w.x; y = w.y;
       for (var i = nodes.length - 1; i >= 0; i--) {
         var n = nodes[i];
         var dx = x - n.x;
@@ -1361,20 +1452,79 @@
       return null;
     }
 
+    var dragging = false;
+    var dragLast = null;
+
     canvas.addEventListener('mousemove', function(e) {
       var rect = canvas.getBoundingClientRect();
       var x = e.clientX - rect.left;
       var y = e.clientY - rect.top;
+      if (dragging) {
+        view.x += x - dragLast.x;
+        view.y += y - dragLast.y;
+        dragLast = { x: x, y: y };
+        canvas.style.cursor = 'grabbing';
+        return;
+      }
       hoveredNode = getNodeAt(x, y);
-      canvas.style.cursor = hoveredNode ? 'pointer' : 'crosshair';
+      canvas.style.cursor = hoveredNode ? 'pointer' : 'grab';
     });
+
+    canvas.addEventListener('mousedown', function(e) {
+      var rect = canvas.getBoundingClientRect();
+      var x = e.clientX - rect.left;
+      var y = e.clientY - rect.top;
+      if (!getNodeAt(x, y)) {
+        dragging = true;
+        dragLast = { x: x, y: y };
+      }
+    });
+
+    window.addEventListener('mouseup', function() {
+      dragging = false;
+    });
+
+    canvas.addEventListener('wheel', function(e) {
+      e.preventDefault();
+      var rect = canvas.getBoundingClientRect();
+      var mx = e.clientX - rect.left;
+      var my = e.clientY - rect.top;
+      var before = screenToWorld(mx, my);
+      var factor = e.deltaY < 0 ? 1.1 : 0.9;
+      var next = view.s * factor;
+      if (next < 0.4) next = 0.4;
+      if (next > 4) next = 4;
+      view.s = next;
+      // Keep the cursor anchored to the same world point while zooming.
+      view.x = mx - before.x * view.s;
+      view.y = my - before.y * view.s;
+    }, { passive: false });
 
     canvas.addEventListener('click', function(e) {
       var rect = canvas.getBoundingClientRect();
       var x = e.clientX - rect.left;
       var y = e.clientY - rect.top;
       var clicked = getNodeAt(x, y);
-      if (clicked && clicked.queryTerm && searchInput) {
+      if (!clicked) return;
+      // Drill-down: open the dossier drawer on the first finding matching
+      // the node's query term (path/rule match); fall back to filtering.
+      var match = null;
+      if (clicked.queryTerm) {
+        for (var fi = 0; fi < allFindings.length; fi++) {
+          var f = allFindings[fi];
+          if ((f.path && f.path.indexOf(clicked.queryTerm) !== -1) ||
+              (f.rule_name && f.rule_name === clicked.queryTerm)) {
+            match = f;
+            break;
+          }
+        }
+      }
+      if (match) {
+        renderDrawerFinding(match);
+        openDrawer();
+        return;
+      }
+      if (clicked.queryTerm && searchInput) {
         currentSearch = clicked.queryTerm;
         searchInput.value = clicked.queryTerm;
         renderTable();
@@ -1385,6 +1535,7 @@
 
     var resetBtn = document.getElementById('btn-graph-reset');
     if (resetBtn) {
+      view = { x: 0, y: 0, s: 1 };
       resetBtn.addEventListener('click', function() {
         cx = canvas.width / 2;
         cy = canvas.height / 2;

@@ -123,7 +123,9 @@ type Model struct {
 	paletteQuery         string
 	paletteSelectedIndex int
 	paletteInput         textinput.Model
-	expandedKey          string // expanded feed row key ("rule|path"); "" = none
+	expandedKey          string       // expanded feed row key ("rule|path"); "" = none
+	heatBuckets          []heatBucket // per-second finding density for the heat strip
+	tailMode             bool         // live tail: auto-follow the newest finding
 	confirmQuit          bool
 	toastMessage         string
 	toastUntil           time.Time
@@ -373,6 +375,15 @@ func (m *Model) handleScanEvent(e events.Event) tea.Cmd {
 		}
 		if mod, exists := m.activeModules[ev.Finding.Module]; exists {
 			mod.Findings++
+		}
+		m.recordHeatBucket(ev.Finding.Severity)
+		if m.tailMode && m.state == stateDashboard {
+			m.selectedIndex = len(m.findings) - 1
+			m.lastSelectMove = time.Now()
+			if m.findingsDirty {
+				m.recomputeVisible()
+				m.findingsDirty = false
+			}
 		}
 
 	case events.Progress:
@@ -658,15 +669,29 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		m.openHTMLReport()
 
 	case "up", "k":
+		m.tailMode = false // manual navigation takes over from tail
 		if m.selectedIndex > 0 {
 			m.selectedIndex--
 			m.lastSelectMove = time.Now()
 		}
 
 	case "down", "j":
+		m.tailMode = false
 		if m.selectedIndex < len(m.currentList())-1 {
 			m.selectedIndex++
 			m.lastSelectMove = time.Now()
+		}
+
+	// [w] toggles live tail: auto-follow the newest finding as it arrives.
+	case "w":
+		m.tailMode = !m.tailMode
+		if m.tailMode {
+			if list := m.currentList(); len(list) > 0 {
+				m.selectedIndex = len(list) - 1
+			}
+			m.showToast("Live tail ON — following newest findings [w] to stop")
+		} else {
+			m.showToast("Live tail OFF")
 		}
 
 	// [x] toggles the selected row's inline reason preview: dense scans stop
@@ -744,6 +769,84 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 	return nil
 }
 
+// heatBucket is one second of finding activity, bucketed by severity.
+type heatBucket struct {
+	alerts, warnings, notices int
+}
+
+// scanPhaseLabel derives the current scan phase for the instrument panel:
+// INITIALIZING -> SWEEPING -> CORRELATING -> VERDICT.
+func (m Model) scanPhaseLabel() string {
+	switch {
+	case m.scanFinished:
+		return "VERDICT"
+	case len(m.moduleOrder) == 0:
+		return "INITIALIZING"
+	case m.allModulesFinished():
+		return "CORRELATING"
+	default:
+		return "SWEEPING"
+	}
+}
+
+// threatScore converges as evidence accumulates: anchored to the worst
+// finding severity with a bounded count bonus (never exceeds 100; a clean
+// scan trends toward 0).
+func (m Model) threatScore() int {
+	if m.worstFinding == nil {
+		return 0
+	}
+	base := 0
+	switch m.worstFinding.Severity {
+	case report.SeverityCritical, report.SeverityAlert:
+		base = 90
+	case report.SeverityHigh, report.SeverityWarning:
+		base = 62
+	case report.SeverityMedium, report.SeverityNotice:
+		base = 38
+	default:
+		base = 12
+	}
+	bonus := 0
+	alertsOrWarns := 0
+	for i := range m.findings {
+		if m.findings[i].Severity == report.SeverityAlert ||
+			m.findings[i].Severity == report.SeverityCritical ||
+			m.findings[i].Severity == report.SeverityWarning {
+			alertsOrWarns++
+		}
+	}
+	bonus = alertsOrWarns * 2
+	if bonus > 8 {
+		bonus = 8
+	}
+	score := base + bonus
+	if score > 100 {
+		score = 100
+	}
+	return score
+}
+
+// recordHeatBucket buckets a finding into the per-second heat strip.
+func (m *Model) recordHeatBucket(sev report.Severity) {
+	idx := int(time.Since(m.startTime).Seconds())
+	const maxBuckets = 60
+	if idx >= maxBuckets {
+		idx = maxBuckets - 1
+	}
+	for len(m.heatBuckets) <= idx {
+		m.heatBuckets = append(m.heatBuckets, heatBucket{})
+	}
+	switch sev {
+	case report.SeverityAlert, report.SeverityCritical:
+		m.heatBuckets[idx].alerts++
+	case report.SeverityWarning, report.SeverityHigh, report.SeverityMedium:
+		m.heatBuckets[idx].warnings++
+	default:
+		m.heatBuckets[idx].notices++
+	}
+}
+
 // feedRowKey identifies a feed row for inline expansion (rule + path is
 // unique enough for reading purposes).
 func feedRowKey(f report.Finding) string {
@@ -766,6 +869,12 @@ func (m *Model) openPalette() {
 }
 
 func (m *Model) showToast(msg string) {
+	// Dedup/extend: an identical toast within its lifetime extends the
+	// timer instead of stacking a duplicate card.
+	if m.toastMessage == msg && time.Now().Before(m.toastUntil) {
+		m.toastUntil = time.Now().Add(2500 * time.Millisecond)
+		return
+	}
 	m.toastMessage = msg
 	m.toastUntil = time.Now().Add(2500 * time.Millisecond)
 }

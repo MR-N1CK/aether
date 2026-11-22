@@ -94,9 +94,10 @@ func GenerateNonce() (string, error) {
 }
 
 type mitreTechniqueItem struct {
-	ID    string
-	Name  string
-	Count int
+	ID     string
+	Name   string
+	Tactic string
+	Count  int
 }
 
 type mitreTacticGroup struct {
@@ -146,9 +147,10 @@ func aggregateMITRE(findings []report.Finding) []mitreTacticGroup {
 				item.Count++
 			} else {
 				tacticMap[tactic][techID] = &mitreTechniqueItem{
-					ID:    techID,
-					Name:  techName,
-					Count: 1,
+					ID:     techID,
+					Name:   techName,
+					Tactic: tactic,
+					Count:  1,
 				}
 			}
 		}
@@ -607,7 +609,7 @@ func GenerateHTMLReport(data HTMLReportData) ([]byte, error) {
 		verdictTitle = "SUSPICIOUS"
 	}
 	buf.WriteString("    <section class=\"card verdict-card " + verdictClass + "\" aria-label=\"Scan Verdict\">\n")
-	buf.WriteString("      <div class=\"verdict-header\">\n")
+	buf.WriteString("      <div class=\"verdict-header\" aria-live=\"polite\" aria-atomic=\"true\">\n")
 	buf.WriteString("        <span class=\"verdict-badge\">" + verdictTitle + "</span>\n")
 	if data.Partial {
 		buf.WriteString("        <span class=\"badge-partial\" title=\"Partial coverage due to uninspected items or non-root execution\">PARTIAL COVERAGE</span>\n")
@@ -1044,8 +1046,9 @@ func GenerateHTMLReport(data HTMLReportData) ([]byte, error) {
 			buf.WriteString("          <div class=\"tactic-techniques\">\n")
 			for _, tech := range grp.Techniques {
 				chipTitle := fmt.Sprintf("%s: %s (%d detections)", tech.ID, tech.Name, tech.Count)
-				buf.WriteString(fmt.Sprintf("            <button class=\"btn-tech-chip\" data-tech-id=\"%s\" title=\"%s\"><span class=\"chip-id\">%s</span><span class=\"chip-count\">%d</span></button>\n",
+				buf.WriteString(fmt.Sprintf("            <button class=\"btn-tech-chip\" data-tech-id=\"%s\" data-tactic=\"%s\" title=\"%s\"><span class=\"chip-id\">%s</span><span class=\"chip-count\">%d</span></button>\n",
 					html.EscapeString(tech.ID),
+					html.EscapeString(tech.Tactic),
 					html.EscapeString(chipTitle),
 					html.EscapeString(tech.ID+" "+tech.Name),
 					tech.Count,

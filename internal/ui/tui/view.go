@@ -188,7 +188,8 @@ func (m Model) renderDashboard() string {
 		pinLine = "\n" + m.theme.FindingTimestamp.Render(pin+"  "+p)
 	}
 
-	telemetryContent := tabBar + "\n\n" + statText + pinLine
+	instrument := m.renderInstrumentLine(cardWidth - 4)
+	telemetryContent := instrument + "\n" + tabBar + "\n\n" + statText + pinLine
 	b.WriteString(m.theme.CardBox.Width(cardWidth).Render(telemetryContent) + "\n\n")
 
 	// 3. Center Section: Adaptive Flight Deck vs Compact Stacked
@@ -375,9 +376,9 @@ type dashFeedGeom struct {
 func (m Model) dashFeedGeom() dashFeedGeom {
 	list := m.currentList()
 
-	// Telemetry card content: tab bar + blank + stats line, plus the
-	// peak-finding pin line while a scan is running.
-	contentH := 3
+	// Telemetry card content: instrument line + tab bar + blank + stats
+	// line, plus the peak-finding pin line while a scan is running.
+	contentH := 4
 	if m.worstFinding != nil {
 		contentH++
 	}
@@ -1227,6 +1228,79 @@ func (m Model) renderFindingsFeed(width int) string {
 	return lipgloss.JoinHorizontal(lipgloss.Top, feedBox, previewBox)
 }
 
+// renderInstrumentLine renders the Command Deck instrument line: scan phase,
+// converging threat score, and the severity heat strip — the operator reads
+// "how bad, how fast" without opening a single dossier.
+func (m Model) renderInstrumentLine(width int) string {
+	phase := m.scanPhaseLabel()
+	phaseStyle := m.theme.SubSectionHeader
+	switch phase {
+	case "VERDICT":
+		phaseStyle = m.theme.StatValueAlert
+	case "CORRELATING":
+		phaseStyle = m.theme.StatValueWarn
+	}
+
+	score := m.threatScore()
+	meter := m.theme.RenderThreatScoreMeter(score, 8)
+	scoreStyle := m.theme.StatValueNotice
+	if score >= 85 {
+		scoreStyle = m.theme.StatValueAlert
+	} else if score >= 50 {
+		scoreStyle = m.theme.StatValueWarn
+	}
+
+	phasePart := phaseStyle.Render("PHASE " + phase)
+	scorePart := fmt.Sprintf("SCORE %s %d", meter, score)
+
+	heatWidth := width - lipgloss.Width(phasePart) - lipgloss.Width(scorePart) - 16
+	var heatPart string
+	if heatWidth >= 12 {
+		heatPart = "HEAT " + m.renderHeatStrip(min(24, heatWidth))
+	}
+
+	line := fmt.Sprintf("%s  %s  %s", phasePart, scoreStyle.Render(scorePart), heatPart)
+	return runewidth.Truncate(line, width, "…")
+}
+
+// renderHeatStrip renders per-second finding density as severity-colored
+// cells (rose=alert, amber=warning, sky=notice, dim=quiet). Degrades to a
+// textual count under NoColor/ASCII.
+func (m Model) renderHeatStrip(cells int) string {
+	if m.theme.NoColor || m.theme.ASCII {
+		alerts, warns := 0, 0
+		for _, b := range m.heatBuckets {
+			alerts += b.alerts
+			warns += b.warnings
+		}
+		return fmt.Sprintf("[A:%d W:%d]", alerts, warns)
+	}
+	buckets := m.heatBuckets
+	if len(buckets) > cells {
+		buckets = buckets[len(buckets)-cells:]
+	}
+	var b strings.Builder
+	for i := 0; i < cells; i++ {
+		var bucket heatBucket
+		if i < cells-len(buckets) {
+			b.WriteString(m.theme.Divider.Render("·"))
+			continue
+		}
+		bucket = buckets[i-(cells-len(buckets))]
+		switch {
+		case bucket.alerts > 0:
+			b.WriteString(m.theme.StatValueAlert.Render("▪"))
+		case bucket.warnings > 0:
+			b.WriteString(m.theme.StatValueWarn.Render("▪"))
+		case bucket.notices > 0:
+			b.WriteString(m.theme.StatValueNotice.Render("▪"))
+		default:
+			b.WriteString(m.theme.Divider.Render("·"))
+		}
+	}
+	return b.String()
+}
+
 // allModulesFinished reports whether every registered triage module has
 // completed. Before that, no surface may claim a final verdict.
 func (m Model) allModulesFinished() bool {
@@ -1714,6 +1788,24 @@ func (m Model) renderDetailModal() string {
 		modal = modal.BorderForeground(theme.ColorBorderLit)
 	}
 	box := modal.Render(b.String())
+
+	// Landing slide: the dossier eases in from the right over 300ms
+	// (motion-base), pairing the existing 160ms border ramp with a
+	// positional transition so the modal "arrives" instead of snapping.
+	if !m.noAnim && time.Since(m.detailOpenedAt) < 300*time.Millisecond {
+		progress := float64(time.Since(m.detailOpenedAt)) / float64(300*time.Millisecond)
+		if progress < 0 {
+			progress = 0
+		}
+		if progress > 1 {
+			progress = 1
+		}
+		pad := int(float64(3) * (1 - progress)) // 3 -> 0 columns
+		if pad > 0 {
+			box = lipgloss.NewStyle().MarginLeft(pad).Render(box)
+		}
+	}
+
 	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, box)
 }
 

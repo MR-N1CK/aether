@@ -86,16 +86,16 @@ func TestDashFeedGeom_FlightDeck(t *testing.T) {
 	m := mouseTestModel(t, 134, 40) // cardWidth 130 >= 120: flight deck
 
 	g := m.dashFeedGeom()
-	// brand(4) + blank(2) + telemetry box(2+3) + blank(2) = 13; pane inset 2; header 5.
-	if g.firstRowY != 20 {
-		t.Errorf("flight deck firstRowY = %d, want 20", g.firstRowY)
+	// brand(4) + blank(2) + telemetry box(2+4: instrument+tabs+stats) + blank(2) = 14; pane inset 2; header 5.
+	if g.firstRowY != 21 {
+		t.Errorf("flight deck firstRowY = %d, want 21", g.firstRowY)
 	}
 	if g.start != 0 || g.visible != 3 {
 		t.Errorf("flight deck window = (%d,%d), want (0,3)", g.start, g.visible)
 	}
-	// feed box top 13 + box height (2 border + 2 vpad + 5 header + 2*3 rows) + blank 2.
-	if g.inspectorY != 30 {
-		t.Errorf("flight deck inspectorY = %d, want 30", g.inspectorY)
+	// feed box top 14 + box height (2 border + 2 vpad + 5 header + 2*3 rows) + blank 2.
+	if g.inspectorY != 31 {
+		t.Errorf("flight deck inspectorY = %d, want 31", g.inspectorY)
 	}
 	if g.feedMaxX != -1 {
 		t.Errorf("flight deck feedMaxX = %d, want -1 (full width)", g.feedMaxX)

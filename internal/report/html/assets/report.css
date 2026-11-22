@@ -872,3 +872,83 @@ th[aria-sort="ascending"] .th-sort-ind, th[aria-sort="descending"] .th-sort-ind 
 @media (prefers-reduced-motion: reduce) {
   .skeleton { animation: none; }
 }
+
+
+/* -- 27. Deck 2.5: hand-ported gallery effects (vanilla, CSP-safe) ------------- */
+/* Spotlight card: mouse-following radial highlight (JS sets --spot-x/--spot-y). */
+.card { position: relative; overflow: hidden; }
+.card::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(420px circle at var(--spot-x, 50%) var(--spot-y, 50%),
+    rgba(34, 211, 238, 0.07), transparent 45%);
+  opacity: 0; transition: opacity 300ms var(--ease-out);
+}
+.card:hover::after { opacity: 1; }
+
+/* Border beam: rotating conic light strip around the verdict card. */
+.verdict-card { position: relative; }
+.verdict-card::before {
+  content: ""; position: absolute; inset: -1px; border-radius: inherit;
+  padding: 1px; overflow: hidden; pointer-events: none;
+  background: conic-gradient(from var(--beam-angle, 0deg),
+    transparent 0deg, transparent 300deg, rgba(34, 211, 238, 0.85) 330deg,
+    rgba(244, 63, 94, 0.7) 355deg, transparent 360deg);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor; mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  animation: beam-spin 5s linear infinite;
+}
+@property --beam-angle {
+  syntax: "<angle>"; inherits: false; initial-value: 0deg;
+}
+@keyframes beam-spin { to { --beam-angle: 360deg; } }
+
+/* Shimmer text: sweeping specular highlight across the verdict badge. */
+.verdict-badge {
+  background: linear-gradient(110deg,
+    var(--sev-alert) 40%, #ffffff 50%, var(--sev-alert) 60%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text; background-clip: text;
+  animation: shimmer-sweep 2.8s var(--ease-out) infinite;
+}
+@keyframes shimmer-sweep {
+  from { background-position: 180% 0; }
+  to { background-position: -80% 0; }
+}
+
+/* Liquid glass buttons: blur + hover sheen on remediation commands. */
+.action-cmd-wrap code {
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  position: relative; overflow: hidden;
+  transition: box-shadow 200ms var(--ease-out), transform 200ms var(--ease-out);
+}
+.action-cmd-wrap code::after {
+  content: ""; position: absolute; top: 0; left: -80%; width: 50%; height: 100%;
+  background: linear-gradient(100deg, transparent, rgba(255, 255, 255, 0.14), transparent);
+  transform: skewX(-18deg); transition: left 500ms var(--ease-out);
+}
+.action-cmd-wrap code:hover { box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.45); }
+.action-cmd-wrap code:hover::after { left: 130%; }
+
+/* Bento emphasis: the alerts counter becomes the hero tile. */
+@media (min-width: 900px) {
+  .counters-grid .counter-card.sev-alert { grid-column: span 2; }
+  .counters-grid .counter-card.sev-alert .counter-num { font-size: 40px; }
+}
+
+/* Living aurora: slow hue drift so the backdrop breathes. */
+@keyframes aurora-hue { from { filter: hue-rotate(0deg); } to { filter: hue-rotate(24deg); } }
+.bg-aurora { animation: aurora-hue 18s ease-in-out infinite alternate; }
+
+/* Kill-chain orbital pulse: staggered rings on chain nodes. */
+.killchain-svg circle { animation: node-pulse 2.4s ease-in-out infinite; }
+.killchain-svg circle:nth-child(2n) { animation-delay: 0.4s; }
+.killchain-svg circle:nth-child(3n) { animation-delay: 0.8s; }
+@keyframes node-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .verdict-card::before, .verdict-badge, .bg-aurora, .killchain-svg circle { animation: none !important; }
+  .action-cmd-wrap code::after { display: none; }
+}

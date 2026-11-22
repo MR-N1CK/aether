@@ -190,7 +190,16 @@ func (m Model) renderDashboard() string {
 
 	instrument := m.renderInstrumentLine(cardWidth - 4)
 	telemetryContent := instrument + "\n" + tabBar + "\n\n" + statText + pinLine
-	b.WriteString(m.theme.CardBox.Width(cardWidth).Render(telemetryContent) + "\n\n")
+	telemetryCard := m.theme.CardBox.Width(cardWidth)
+	// Border cycle: while scanning, the telemetry card border breathes through
+	// the Aurora ramp (slow, one stop per ~0.5s) — the deck feels alive without
+	// stealing attention from findings.
+	if !m.scanFinished && !m.noAnim && !m.theme.NoColor && !m.theme.ASCII {
+		rampPos := (float64(m.animFrame%40) / 40.0)
+		c := theme.BlendColor(theme.ColorVoidHex, theme.AuroraRamp[1], rampPos)
+		telemetryCard = telemetryCard.BorderForeground(c)
+	}
+	b.WriteString(telemetryCard.Width(cardWidth).Render(telemetryContent) + "\n\n")
 
 	// 3. Center Section: Adaptive Flight Deck vs Compact Stacked
 	if cardWidth >= theme.TierStandard { // >= 120 cols: Flight Deck 3-pane layout
@@ -1480,11 +1489,13 @@ func (m Model) renderFeedInner(width, maxVisible int, compact bool) (string, int
 		badge := m.theme.SeverityBadge(f.Severity)
 		ts := f.Timestamp.Format("15:04:05")
 		prefix := "  "
+		rowPulse := false
 		if i == m.selectedIndex {
 			// 200ms bright pulse on the active rail right after a selection
 			// move (DESIGN.md motion-fast); settles back to the lit rail.
+			rowPulse = !m.noAnim && !m.lastSelectMove.IsZero() && time.Since(m.lastSelectMove) < 200*time.Millisecond
 			railStyle := m.theme.ActiveRail
-			if !m.noAnim && !m.lastSelectMove.IsZero() && time.Since(m.lastSelectMove) < 200*time.Millisecond {
+			if rowPulse {
 				railStyle = lipgloss.NewStyle().Foreground(theme.ColorTextPrim).Bold(true)
 			}
 			if m.theme.ASCII {
@@ -1514,9 +1525,14 @@ func (m Model) renderFeedInner(width, maxVisible int, compact bool) (string, int
 		)
 
 		// One blank line between finding rows: each finding reads as its own
-		// record instead of a compressed table wall.
+		// record instead of a compressed table wall. The 200ms selection pulse
+		// spotlights the whole row (bold) before settling to the lit rail.
 		if i == m.selectedIndex {
-			b.WriteString(m.theme.FindingRowSelected.Render(line) + "\n")
+			rowStyle := m.theme.FindingRowSelected
+			if rowPulse && !m.theme.NoColor && !m.theme.ASCII {
+				rowStyle = rowStyle.Copy().Bold(true)
+			}
+			b.WriteString(rowStyle.Render(line) + "\n")
 		} else {
 			b.WriteString(m.theme.FindingRowNormal.Render(line) + "\n")
 		}
@@ -1901,28 +1917,31 @@ func (m Model) verdictShimmer(text, sevHex string) string {
 	if m.theme.NoColor {
 		return text
 	}
-	phase := 0.0
-	if !m.noAnim {
-		f := m.animFrame % 66
-		if f >= 33 {
-			f = 65 - f
+	// Specular sweep: a bright window travels across the headline (one pass
+	// per ~1.1s) on top of the breathing gradient — the "liquid" finish.
+	runes := []rune(text)
+	if !m.noAnim && len(runes) > 0 {
+		sweepLen := len(runes) / 3
+		if sweepLen < 3 {
+			sweepLen = 3
 		}
-		phase = float64(f) / 32.0
-	}
-	lerpHex := func(a, b string, t float64) string {
-		parse := func(h string) (int, int, int) {
-			h = strings.TrimPrefix(h, "#")
-			var r, g, bl uint8
-			fmt.Sscanf(h, "%02x%02x%02x", &r, &g, &bl)
-			return int(r), int(g), int(bl)
+		sweepPos := (m.animFrame * 2) % (len(runes) + sweepLen*2)
+		var b strings.Builder
+		ink := m.theme.FindingTimestamp
+		for i := 0; i < len(runes); i++ {
+			ch := runes[i]
+			switch dist := i - (sweepPos - sweepLen); {
+			case ch == ' ':
+				b.WriteRune(ch)
+			case dist >= 0 && dist < sweepLen/2:
+				b.WriteString("\x1b[1m\x1b[97m" + string(ch) + "\x1b[0m")
+			default:
+				b.WriteString(ink.Render(string(ch)))
+			}
 		}
-		ar, ag, ab := parse(a)
-		br, bg, bb := parse(b)
-		mix := func(x, y int) int { return int(float64(x)*(1-t) + float64(y)*t) }
-		return fmt.Sprintf("#%02x%02x%02x", mix(ar, br), mix(ag, bg), mix(ab, bb))
+		return b.String()
 	}
-	mid := lerpHex(sevHex, "#FFFFFF", phase*0.7)
-	return m.theme.RenderGradientText(text, sevHex, mid, "#FFFFFF")
+	return text
 }
 
 func (m Model) renderFinished() string {

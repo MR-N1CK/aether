@@ -1028,6 +1028,16 @@
   window.addEventListener('hashchange', openFindingFromHash);
   openFindingFromHash();
 
+  // Spotlight cards: one delegated listener feeds --spot-x/--spot-y to the
+  // hovered card's radial highlight (CSS renders it; no per-card listeners).
+  document.addEventListener('mousemove', function(e) {
+    var card = e.target && e.target.closest ? e.target.closest('.card') : null;
+    if (!card) return;
+    var rect = card.getBoundingClientRect();
+    card.style.setProperty('--spot-x', (e.clientX - rect.left) + 'px');
+    card.style.setProperty('--spot-y', (e.clientY - rect.top) + 'px');
+  }, { passive: true });
+
   // Initial table render
   bindSortableHeaders();
   renderTable();

@@ -336,12 +336,12 @@ func (m Model) tabLabels() []string {
 		if f.Module != "filesystem" && f.Module != "" {
 			live++
 		}
-		switch f.Severity {
-		case report.SeverityAlert, report.SeverityCritical:
+		switch report.CanonicalSeverity(f.Severity) {
+		case report.SeverityAlert:
 			alerts++
-		case report.SeverityWarning, report.SeverityHigh, report.SeverityMedium:
+		case report.SeverityWarning:
 			warns++
-		case report.SeverityNotice, report.SeverityLow, report.SeverityInfo:
+		case report.SeverityNotice:
 			notes++
 		}
 	}
@@ -644,12 +644,12 @@ func (m Model) renderInspectorDock(sel *report.Finding, width int) string {
 	// Line 1: Header with Glyph, Severity Badge, Title, Score Meter, and Rule Name
 	score := findingScore(*sel)
 	if score <= 0 {
-		switch sel.Severity {
-		case report.SeverityAlert, report.SeverityCritical:
+		switch report.CanonicalSeverity(sel.Severity) {
+		case report.SeverityAlert:
 			score = 90
-		case report.SeverityWarning, report.SeverityHigh:
+		case report.SeverityWarning:
 			score = 70
-		case report.SeverityNotice, report.SeverityMedium:
+		case report.SeverityNotice:
 			score = 35
 		default:
 			score = 10
@@ -2002,10 +2002,14 @@ func (m Model) renderFinished() string {
 		verdictBanner = m.theme.VerdictSuspicious.Width(cardWidth).Render(
 			fmt.Sprintf("%s %s\nSecurity anomalies or unverified persistence hooks detected (%d Warnings, %d Notices).\n%s", m.theme.IconWarn(), m.verdictShimmer("VERDICT: SUSPICIOUS ANOMALIES IDENTIFIED", string(theme.ColorWarning))+coverageSuffix, warnings, notices, riskGauge),
 		)
+	case partial:
+		verdictBanner = m.theme.VerdictSuspicious.Width(cardWidth).Render(
+			fmt.Sprintf("%s LIMITED VISIBILITY%s\nNo threat indicators detected in the inspected scope. Review skipped targets and collection limits.", m.theme.IconWarn(), coverageSuffix),
+		)
 	default:
 		riskGauge := m.renderRiskGauge(cardWidth, 0, 0)
 		verdictBanner = m.theme.VerdictClean.Width(cardWidth).Render(
-			fmt.Sprintf("%s %s\nNo known indicators of compromise, backdoors, webshells, or anomalous artifacts identified.\n%s", m.theme.IconClean(), m.verdictShimmer("VERDICT: SYSTEM CLEAN & SECURE", report.PaletteSafeHex)+coverageSuffix, riskGauge),
+			fmt.Sprintf("%s %s\nNo known indicators of compromise, backdoors, webshells, or anomalous artifacts identified.\n%s", m.theme.IconClean(), m.verdictShimmer("VERDICT: NO THREAT INDICATORS DETECTED", report.PaletteSafeHex)+coverageSuffix, riskGauge),
 		)
 	}
 	b.WriteString(verdictBanner + "\n")
@@ -2408,7 +2412,7 @@ func (m Model) renderTopRulesBars(cardWidth int, topRules []report.RuleSummary) 
 		emptyLen := barMaxLen - filledLen
 
 		var barFilled string
-		switch tr.Severity {
+		switch report.CanonicalSeverity(tr.Severity) {
 		case report.SeverityAlert:
 			barFilled = m.theme.StatValueAlert.Render(strings.Repeat(string(fillChar), filledLen))
 		case report.SeverityWarning:

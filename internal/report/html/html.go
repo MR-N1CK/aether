@@ -212,22 +212,11 @@ func aggregateMITRE(findings []report.Finding) []mitreTacticGroup {
 }
 
 // canonicalSeverity folds the extended severity vocabulary onto the four canonical
-// report bands the HTML report styles and filters. Without this fold, findings
-// carrying CRITICAL/HIGH/MEDIUM/LOW render unstyled badges and become unreachable
-// by the ALERT/WARNING/NOTICE/INFO filter pills.
+// report bands the HTML report styles and filters. Delegates to the shared
+// report.CanonicalSeverity so the HTML, TUI, plain, and palette surfaces can
+// never drift apart again.
 func canonicalSeverity(s report.Severity) report.Severity {
-	switch s {
-	case report.SeverityCritical:
-		return report.SeverityAlert
-	case report.SeverityHigh:
-		return report.SeverityWarning
-	case report.SeverityMedium:
-		return report.SeverityNotice
-	case report.SeverityLow:
-		return report.SeverityInfo
-	default:
-		return s
-	}
+	return report.CanonicalSeverity(s)
 }
 
 // RenderStackedCoverageSVG renders a proportional horizontal stacked bar chart
@@ -261,7 +250,7 @@ func RenderStackedCoverageSVG(cov events.CoverageStats, width, height int) strin
 	}
 	perm := cov.SkippedPermission
 	oversize := cov.SkippedOversize
-	excluded := cov.SkippedExcluded + cov.SkippedNotRegular + cov.SkippedVanished + cov.SkippedTimeout
+	excluded := cov.SkippedExcluded + cov.SkippedNotRegular + cov.SkippedVanished + cov.SkippedTimeout + cov.SkippedError
 
 	segments := []struct {
 		name  string
@@ -480,6 +469,7 @@ func GenerateHTMLReport(data HTMLReportData) ([]byte, error) {
 		MITRE               []report.MITREMapping  `json:"mitre,omitempty"`
 		Count               int                    `json:"count"`
 		Paths               []string               `json:"paths,omitempty"`
+		Members             []report.Finding       `json:"members,omitempty"`
 		Hashes              map[string]string      `json:"hashes,omitempty"`
 		Metadata            map[string]interface{} `json:"metadata,omitempty"`
 	}
@@ -511,6 +501,7 @@ func GenerateHTMLReport(data HTMLReportData) ([]byte, error) {
 			MITRE:               f.MITRE,
 			Count:               f.Count,
 			Paths:               f.Paths,
+			Members:             f.Members,
 			Hashes:              f.Hashes,
 			Metadata:            f.Metadata,
 		}
@@ -607,6 +598,10 @@ func GenerateHTMLReport(data HTMLReportData) ([]byte, error) {
 	case events.VerdictSuspicious:
 		verdictClass = "verdict-suspicious"
 		verdictTitle = "SUSPICIOUS"
+	}
+	if data.Partial && data.Verdict == events.VerdictClean {
+		verdictClass = "verdict-suspicious"
+		verdictTitle = "LIMITED VISIBILITY"
 	}
 	buf.WriteString("    <section class=\"card verdict-card " + verdictClass + "\" aria-label=\"Scan Verdict\">\n")
 	buf.WriteString("      <div class=\"verdict-header\" aria-live=\"polite\" aria-atomic=\"true\">\n")
@@ -811,7 +806,7 @@ func GenerateHTMLReport(data HTMLReportData) ([]byte, error) {
 			overPct := (float64(data.Coverage.SkippedOversize) / float64(covTotal)) * 100.0
 			buf.WriteString(fmt.Sprintf("          <div class=\"cov-legend-item\"><span class=\"cov-legend-dot cov-dot-oversize\"></span><span>Oversize: <strong>%d</strong> (%.1f%%)</span></div>\n", data.Coverage.SkippedOversize, overPct))
 		}
-		excludedCount := data.Coverage.SkippedExcluded + data.Coverage.SkippedNotRegular + data.Coverage.SkippedVanished + data.Coverage.SkippedTimeout
+		excludedCount := data.Coverage.SkippedExcluded + data.Coverage.SkippedNotRegular + data.Coverage.SkippedVanished + data.Coverage.SkippedTimeout + data.Coverage.SkippedError
 		if excludedCount > 0 {
 			exclPct := (float64(excludedCount) / float64(covTotal)) * 100.0
 			buf.WriteString(fmt.Sprintf("          <div class=\"cov-legend-item\"><span class=\"cov-legend-dot cov-dot-excluded\"></span><span>Excluded/Other: <strong>%d</strong> (%.1f%%)</span></div>\n", excludedCount, exclPct))

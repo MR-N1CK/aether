@@ -1,0 +1,13 @@
+{
+  "id": "BENIGN-NEARMISS-002",
+  "name": "Local-Bind Python Dev Server",
+  "category": "BENIGN",
+  "subcategory": "admin_near_miss",
+  "target_path": "python_local_http_server.py",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "SAFE",
+    "allowed_severities": ["INFO", "NOTICE"],
+    "min_confidence": "LOW"
+  }
+}

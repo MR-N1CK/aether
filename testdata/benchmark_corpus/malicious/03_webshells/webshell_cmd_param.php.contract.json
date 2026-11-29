@@ -1,0 +1,14 @@
+{
+  "id": "MAL-WEB-102",
+  "name": "Request-Parameter Command Webshell",
+  "category": "MALICIOUS",
+  "subcategory": "webshells",
+  "target_path": "webshell_cmd_param.php",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "MALICIOUS",
+    "allowed_severities": ["ALERT"],
+    "expected_rules": ["Webshell_PHP_Generic_Backdoor"],
+    "mitre_technique": "T1505.003"
+  }
+}

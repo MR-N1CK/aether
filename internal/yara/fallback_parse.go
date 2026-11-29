@@ -33,6 +33,14 @@ type fallbackPattern struct {
 	LitLow  []byte // lowercase literal when NoCase && !IsRegex, else nil
 	Regex   *regexp.Regexp
 	NoCase  bool
+
+	// Literal-gate fields (see prefilter.go): needle is a literal that must
+	// appear in any buffer this pattern can match; needleID indexes the
+	// engine-wide Aho-Corasick prefilter (-1 when ungated). Patterns without
+	// a sound needle always evaluate, so gating never changes results.
+	needle       []byte
+	needleNocase bool
+	needleID     int32
 }
 
 // fallbackRule is a fully compiled rule ready for evaluation.
@@ -663,8 +671,14 @@ func (p *fallbackParser) parseStrings() ([]fallbackPattern, error) {
 				return nil, fmt.Errorf("%s: regex %q is not RE2-compatible: %v (rewrite the rule to stay within the fallback subset)", id, val.text, err)
 			}
 			pat.Regex = re
+			if needle, ncase := extractRequiredLiteral(val.text, pat.NoCase); needle != nil {
+				pat.needle, pat.needleNocase = needle, ncase
+			}
 		} else if pat.NoCase {
 			pat.LitLow = []byte(strings.ToLower(string(pat.Literal)))
+			pat.needle, pat.needleNocase = pat.LitLow, true
+		} else {
+			pat.needle = pat.Literal
 		}
 		pats = append(pats, pat)
 	}

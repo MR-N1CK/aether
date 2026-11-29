@@ -1,0 +1,14 @@
+{
+  "id": "MAL-REV-105",
+  "name": "OpenSSL Encrypted FIFO Reverse Shell",
+  "category": "MALICIOUS",
+  "subcategory": "reverse_shells",
+  "target_path": "revshell_openssl_fifo.sh",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "MALICIOUS",
+    "allowed_severities": ["ALERT"],
+    "expected_rules": ["Script_OpenSSL_Reverse_Shell"],
+    "mitre_technique": "T1572"
+  }
+}

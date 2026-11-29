@@ -79,6 +79,7 @@ type scanCmdFlags struct {
 	oneFileSystem              bool
 	rulesDir                   string
 	fpFilters                  []string
+	profile                    string
 	baselineFile               string
 	baselineOut                string
 	trustRulesDir              bool
@@ -128,6 +129,7 @@ func attachScanFlags(cmd *cobra.Command, sFlags *scanCmdFlags) {
 	cmd.Flags().StringVar(&sFlags.baselineFile, "baseline", "", "Baseline snapshot file: classify findings as UNCHANGED since the baseline or NEW (delta hunting mode)")
 	cmd.Flags().StringVar(&sFlags.baselineOut, "baseline-out", "", "Write a baseline snapshot of this scan's findings to the given JSON file")
 	cmd.Flags().StringSliceVar(&sFlags.fpFilters, "fp-filters", nil, "False-positive filter YAML file(s): downgrade known-benign rule hits by rule+path with an auditable note (repeatable)")
+	cmd.Flags().StringVar(&sFlags.profile, "profile", "", "Built-in FP waiver profile for the host class: developer, desktop, server (waived hits stay visible as INFO with a note)")
 	cmd.Flags().BoolVar(&sFlags.trustRulesDir, "trust-rules-dir", false, "Explicitly trust rules directory without ownership/permission checks (development/testing only)")
 	cmd.Flags().BoolVar(&sFlags.trustInstalledPentestTools, "trust-installed-pentest-tools", false, "Downgrade YARA findings in well-known pentest tool directories to INFO (opt-in for pentest workstations/VMs; keep disabled for suspect endpoints)")
 	cmd.Flags().Int64Var(&sFlags.yaraMaxFileSize, "yara-max-filesize", config.DefaultYaraMaxFileSize, "Maximum file size in bytes for in-memory YARA scanning (default: 20MB); files above this are stream-hashed but skip YARA")
@@ -237,6 +239,12 @@ func executeScan(cmd *cobra.Command, args []string, gFlags *globalFlags, sFlags 
 	}
 	if cmd.Flags().Changed("fp-filters") {
 		cfg.Scan.FPFilterFiles = sFlags.fpFilters
+	}
+	if cmd.Flags().Changed("profile") {
+		if !scanner.ValidScanProfile(sFlags.profile) {
+			return fmt.Errorf("invalid --profile %q: valid values are developer, desktop, server", sFlags.profile)
+		}
+		cfg.Scan.Profile = strings.ToLower(strings.TrimSpace(sFlags.profile))
 	}
 	if cmd.Flags().Changed("baseline") {
 		cfg.Scan.BaselineFile = sFlags.baselineFile
@@ -353,16 +361,17 @@ func executeScan(cmd *cobra.Command, args []string, gFlags *globalFlags, sFlags 
 			scanErrChan <- s.Run(ctx)
 		}()
 
-		_ = consumer.Consume(ctx, plainSub)
-		scanErr := <-scanErrChan
-		if cfg.Scan.BaselineOut != "" && scanErr == nil {
-			if err := scanner.SaveBaseline(cfg.Scan.BaselineOut, reporter.Findings(), mustHostname(), mode, cfg.Scan.Paths); err != nil {
-				fmt.Fprintf(outWriter, "  [!] Baseline snapshot failed: %v\n", err)
-			} else {
-				fmt.Fprintf(outWriter, "  ✓ Baseline snapshot written: %s (%d findings)\n", cfg.Scan.BaselineOut, len(reporter.Findings()))
-			}
+		consumerErr := consumer.Consume(ctx, plainSub)
+		plainSub.Close()
+		if consumerErr != nil {
+			cancel()
 		}
-		if cfg.Scan.HTMLOut != "" {
+		scanErr := <-scanErrChan
+		if scanErr == nil {
+			scanErr = consumerErr
+		}
+
+		if cfg.Scan.HTMLOut != "" && scanErr == nil {
 			greenStyle := lipgloss.NewStyle().Foreground(theme.ColorNotice).Bold(true)
 			boldStyle := lipgloss.NewStyle().Bold(true)
 			if th.NoColor {
@@ -389,19 +398,20 @@ func executeScan(cmd *cobra.Command, args []string, gFlags *globalFlags, sFlags 
 	scanCtx, scanCancel := context.WithCancel(ctx)
 	defer scanCancel()
 
+	scanResult := make(chan error, 1)
 	go func() {
-		_ = s.Run(scanCtx)
+		scanResult <- s.Run(scanCtx)
 	}()
 
 	tuiErr := tui.Run(ctx, scanCancel, uiSub, th, gFlags.noAnim, mode, cfg.Scan.Threads, cfg.Scan.Paths, cfg.Scan.HTMLOut)
-	if cfg.Scan.BaselineOut != "" && tuiErr == nil {
-		if err := scanner.SaveBaseline(cfg.Scan.BaselineOut, reporter.Findings(), mustHostname(), mode, cfg.Scan.Paths); err != nil {
-			fmt.Fprintf(os.Stderr, "  [!] Baseline snapshot failed: %v\n", err)
-		} else {
-			fmt.Fprintf(os.Stderr, "  ✓ Baseline snapshot written: %s (%d findings)\n", cfg.Scan.BaselineOut, len(reporter.Findings()))
-		}
+	uiSub.Close()
+	scanCancel()
+	scanErr := <-scanResult
+	if tuiErr == nil && scanErr != nil {
+		tuiErr = scanErr
 	}
-	if cfg.Scan.HTMLOut != "" {
+
+	if cfg.Scan.HTMLOut != "" && tuiErr == nil {
 		greenStyle := lipgloss.NewStyle().Foreground(theme.ColorNotice).Bold(true)
 		boldStyle := lipgloss.NewStyle().Bold(true)
 		if th.NoColor {
@@ -748,27 +758,29 @@ pipeline as 'aether intel import'.`,
 			defer cancel()
 
 			demoDone := make(chan struct{})
-
-			// Simulated event generator
+			demoSub := bus.Subscribe()
+			defer demoSub.Close()
 			go func() {
 				defer close(demoDone)
 				runDemoGenerator(ctx, bus)
 			}()
-
+			var runErr error
 			if usePlain {
-				consumer := plain.NewConsumer(os.Stdout, th, gFlags.verbose)
-				sub := bus.Subscribe()
-				defer sub.Close()
-
-				_ = consumer.Consume(ctx, sub)
-				<-demoDone
-				return nil
+				var output io.Writer = os.Stdout
+				if demoJSONOut == "-" {
+					output = os.Stderr
+				}
+				consumer := plain.NewConsumer(output, th, gFlags.verbose)
+				runErr = consumer.Consume(ctx, demoSub)
+			} else {
+				runErr = tui.Run(ctx, cancel, demoSub, th, gFlags.noAnim, "QUICK", 8, []string{"/bin", "/etc", "/tmp", "/dev/shm"})
 			}
-
-			uiSub := bus.Subscribe()
-			defer uiSub.Close()
-
-			return tui.Run(ctx, cancel, uiSub, th, gFlags.noAnim, "QUICK", 8, []string{"/bin", "/etc", "/tmp", "/dev/shm"})
+			demoSub.Close()
+			cancel()
+			<-demoDone
+			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer shutdownCancel()
+			return errors.Join(runErr, bus.Shutdown(shutdownCtx))
 		},
 	}
 	demoCmd.Flags().StringVar(&demoJSONOut, "json-out", "", "Output report destination path for demo JSON format")

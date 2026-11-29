@@ -13,6 +13,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"aether/internal/config"
+	"aether/internal/events"
 	"aether/internal/modules/process"
 	"aether/internal/report"
 )
@@ -59,6 +60,20 @@ func TestCheckDeletedExe(t *testing.T) {
 	}
 	if sig := process.CheckDeletedExe(infoRegular, cfg); sig != nil {
 		t.Errorf("expected nil for non-deleted binary, got %+v", sig)
+	}
+}
+
+func TestCompositeProcessFindingPreservesHashIOC(t *testing.T) {
+	info := &process.ProcessInfo{PID: 1001, Comm: "worker", Exe: "/opt/worker"}
+	f := process.ConsolidateProcessSignals([]*process.ProcessSignal{
+		{RuleName: "Process_System_Daemon_Masquerade", Reason: "unexpected executable location", Score: 55, Severity: report.SeverityWarning},
+		{RuleName: "custom_reference", Reason: "exact hash reference", Score: 100, Severity: report.SeverityAlert, IsIOCMatch: true},
+	}, info, false)
+	if f == nil || f.Verdict != report.VerdictMalicious || f.EvidenceStrength != report.StrengthDirect {
+		t.Fatalf("exact hash evidence lost from composite finding: %+v", f)
+	}
+	if verdict, _ := events.ComputeVerdict([]report.Finding{*f}, 1, 0, 0, 5); verdict != events.VerdictCompromised {
+		t.Fatalf("composite exact hash evidence lost from scan verdict: %s", verdict)
 	}
 }
 
@@ -609,6 +624,7 @@ func TestCheckDeletedExe_Locations(t *testing.T) {
 
 func TestProcess_CoverageAndTimings(t *testing.T) {
 	cfg := config.NewDefaultConfig()
+	root, procRoot, _ := syntheticProcessTree(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -618,7 +634,7 @@ func TestProcess_CoverageAndTimings(t *testing.T) {
 	}
 	defer rep.Close()
 
-	mod := process.NewModule(nil, nil, nil)
+	mod := process.NewModuleWithRoots(root, procRoot, nil, nil, nil)
 	err = mod.Run(ctx, cfg, rep)
 	if err != nil {
 		t.Fatalf("process module run returned error: %v", err)
@@ -631,8 +647,8 @@ func TestProcess_CoverageAndTimings(t *testing.T) {
 	if cov.DurationBreakdown.Total == 0 {
 		t.Errorf("expected non-zero Total duration")
 	}
-	if cov.NotHashed < 0 {
-		t.Errorf("expected NotHashed >= 0, got %d", cov.NotHashed)
+	if cov.Inspected != 1 || cov.Limited != 0 || cov.SkippedPermission != 0 || cov.SkippedVanished != 0 {
+		t.Errorf("expected one fully inspected snapshot process, got %+v", cov)
 	}
 }
 
@@ -810,7 +826,7 @@ func TestCheckProcessReverseShell(t *testing.T) {
 		StdinTarget:  "socket:[45678]",
 		StdoutTarget: "socket:[45678]",
 	}
-	sigRev := process.CheckProcessReverseShell(infoRev, cfg)
+	sigRev := process.CheckProcessReverseShell(infoRev, cfg, nil)
 	if sigRev == nil {
 		t.Fatalf("expected signal for reverse shell")
 	}
@@ -831,7 +847,7 @@ func TestCheckProcessReverseShell(t *testing.T) {
 		Exe:          "/usr/bin/python3",
 		StdoutTarget: "socket:[45679]",
 	}
-	sigPy := process.CheckProcessReverseShell(infoPy, cfg)
+	sigPy := process.CheckProcessReverseShell(infoPy, cfg, nil)
 	if sigPy == nil {
 		t.Fatalf("expected signal for python reverse shell")
 	}
@@ -847,7 +863,7 @@ func TestCheckProcessReverseShell(t *testing.T) {
 		StdinTarget:  "/dev/pts/1",
 		StdoutTarget: "/dev/pts/1",
 	}
-	if sig := process.CheckProcessReverseShell(infoBenign, cfg); sig != nil {
+	if sig := process.CheckProcessReverseShell(infoBenign, cfg, nil); sig != nil {
 		t.Errorf("expected nil for benign shell, got %+v", sig)
 	}
 
@@ -859,7 +875,7 @@ func TestCheckProcessReverseShell(t *testing.T) {
 		StdinTarget:  "socket:[45680]",
 		StdoutTarget: "socket:[45680]",
 	}
-	if sig := process.CheckProcessReverseShell(infoNginx, cfg); sig != nil {
+	if sig := process.CheckProcessReverseShell(infoNginx, cfg, nil); sig != nil {
 		t.Errorf("expected nil for non-shell process, got %+v", sig)
 	}
 }

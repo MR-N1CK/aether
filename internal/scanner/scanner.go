@@ -63,7 +63,9 @@ type Scanner struct {
 	executiveAssessmentFn func(findings []report.Finding, sf events.ScanFinished) (string, string, []htmlreport.RemediationAction, map[string]string)
 
 	// Hardlink deduplication cache: InodeKey -> *HashStreamResult
-	hashCache sync.Map
+	hashCache       sync.Map
+	signatureErrors atomic.Int64
+	archiveErrors   atomic.Int64
 }
 
 type workerSlot struct {
@@ -268,7 +270,9 @@ type findingRuleKey struct {
 // busReporter bridges Module.Run(..., rep) to publish FindingRaised events to the bus and record emitted findings.
 type busReporter struct {
 	bus          *events.EventBus
+	ctx          context.Context
 	triageEngine *triage.Engine
+	waivers      *WaiverSet
 	count        atomic.Int64
 	mu           sync.Mutex
 	findings     map[findingRuleKey]string // (path, rule) -> module
@@ -278,8 +282,8 @@ type busReporter struct {
 }
 
 func (r *busReporter) Report(f report.Finding) {
-	if r.redactHosts {
-		report.RedactFinding(&f, r.hostname)
+	if r.waivers != nil {
+		r.waivers.Apply(&f)
 	}
 	if r.triageEngine != nil {
 		r.triageEngine.Evaluate(&f, "")
@@ -296,9 +300,13 @@ func (r *busReporter) Report(f report.Finding) {
 	r.mu.Unlock()
 
 	if r.bus != nil {
-		r.bus.Publish(events.FindingRaised{
+		preview := report.CloneFinding(f)
+		if r.redactHosts {
+			report.RedactFinding(&preview, r.hostname)
+		}
+		r.bus.PublishContext(r.ctx, events.FindingRaised{
 			Time:    time.Now(),
-			Finding: f,
+			Finding: preview,
 		})
 	}
 }
@@ -313,27 +321,26 @@ func (r *busReporter) Findings() []report.Finding {
 func (r *busReporter) Summary() (int, int, int, int, int) { return 0, 0, 0, 0, 0 }
 func (r *busReporter) Close() error                       { return nil }
 
-type groupKey struct {
-	rule     string
-	severity report.Severity
-	dir      string
-}
-
-type findingGroup struct {
-	key        groupKey
-	paths      []string
-	count      int
-	highestSev report.Severity
-	totalScore int
-	baseReason string
-	sampleHash report.Finding
-}
-
+// findingAccumulator retains concrete evidence until cross-domain correlation.
 type findingAccumulator struct {
 	mu       sync.Mutex
-	tempDirs []string
-	groups   map[groupKey]*findingGroup
-	order    []groupKey
+	findings []report.Finding
+}
+
+func newFindingAccumulator(_ *config.Config) *findingAccumulator {
+	return &findingAccumulator{}
+}
+
+func (a *findingAccumulator) Add(_ string, _ string, _ string, _ report.Severity, _ int, f report.Finding) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.findings = append(a.findings, f)
+}
+
+func (a *findingAccumulator) Raw() []report.Finding {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return report.CloneFindings(a.findings)
 }
 
 func getGroupDir(path string, tempDirs []string) string {
@@ -348,7 +355,6 @@ func getGroupDir(path string, tempDirs []string) string {
 			if err == nil {
 				parts := strings.Split(rel, string(filepath.Separator))
 				if len(parts) > 1 {
-					// Top-level subtree directly under temp dir, e.g. /tmp/yara-x
 					return filepath.Join(tdClean, parts[0])
 				}
 				return tdClean
@@ -358,84 +364,80 @@ func getGroupDir(path string, tempDirs []string) string {
 	return filepath.Dir(cleaned)
 }
 
-func newFindingAccumulator(cfg *config.Config) *findingAccumulator {
-	var tempDirs []string
+// groupFinalFindings groups only equivalent contextual observations. Direct and
+// corroborated evidence retains its concrete target. Group members preserve
+// individual hashes, source snippets, and provenance for exports and baselines.
+func groupFinalFindings(findings []report.Finding, cfg *config.Config) []report.Finding {
+	tempDirs := []string{"/tmp", "/var/tmp", "/dev/shm"}
 	if cfg != nil && len(cfg.Scan.TempDirs) > 0 {
 		tempDirs = cfg.Scan.TempDirs
-	} else {
-		tempDirs = []string{"/tmp", "/var/tmp", "/dev/shm"}
 	}
-	return &findingAccumulator{
-		tempDirs: tempDirs,
-		groups:   make(map[groupKey]*findingGroup),
-		order:    make([]groupKey, 0),
+	type key struct {
+		rule, dir, state, context, pkg string
+		severity                       report.Severity
+		verdict                        report.Verdict
+		confidence                     report.Confidence
+		strength                       report.EvidenceStrength
 	}
-}
-
-func (a *findingAccumulator) Add(path, ruleName, baseReason string, sev report.Severity, score int, f report.Finding) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	dir := getGroupDir(path, a.tempDirs)
-	key := groupKey{rule: ruleName, severity: sev, dir: dir}
-	g, exists := a.groups[key]
-	if !exists {
-		g = &findingGroup{
-			key:        key,
-			paths:      []string{path},
-			count:      1,
-			highestSev: sev,
-			totalScore: score,
-			baseReason: baseReason,
-			sampleHash: f,
+	groups := make(map[key]int)
+	out := make([]report.Finding, 0, len(findings))
+	report.SortFindings(findings)
+	for _, f := range findings {
+		strength := f.EvidenceStrength
+		if f.EvidenceRecord != nil && f.EvidenceRecord.EvidenceStrength != "" {
+			strength = f.EvidenceRecord.EvidenceStrength
 		}
-		a.groups[key] = g
-		a.order = append(a.order, key)
-		return
-	}
-
-	g.paths = append(g.paths, path)
-	g.count++
-	if score > g.totalScore {
-		g.totalScore = score
-	}
-	if sev == report.SeverityAlert || (sev == report.SeverityWarning && g.highestSev != report.SeverityAlert) {
-		g.highestSev = sev
-	}
-}
-
-func (a *findingAccumulator) Flush() []report.Finding {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	var out []report.Finding
-	for _, key := range a.order {
-		g := a.groups[key]
-		f := g.sampleHash
-		f.Timestamp = time.Now()
-		f.Severity = g.highestSev
-		f.Count = g.count
-		f.Paths = g.paths
-
-		if g.count == 1 {
-			f.Path = g.paths[0]
-			f.Reason = g.baseReason
-			f.Metadata["count"] = 1
-			f.Metadata["paths"] = g.paths
-		} else {
-			f.Path = g.key.dir
-			var sampleStr string
-			if len(g.paths) <= 3 {
-				sampleStr = strings.Join(g.paths, ", ")
-			} else {
-				sampleStr = fmt.Sprintf("%s, %s, %s (and %d more)", g.paths[0], g.paths[1], g.paths[2], len(g.paths)-3)
+		if f.Module != "filesystem" || f.Path == "" || f.Count > 1 ||
+			strength == report.StrengthDirect || strength == report.StrengthCorroborated ||
+			f.Metadata["hash_match"] == true || f.Metadata["is_ioc_match"] == true {
+			out = append(out, f)
+			continue
+		}
+		k := key{rule: f.RuleName, dir: getGroupDir(f.Path, tempDirs), severity: f.Severity,
+			verdict: f.Verdict, confidence: f.Confidence, strength: strength,
+			state: fmt.Sprintf("%v|%v|%v|%v", f.Metadata["acknowledged"], f.Metadata["suppressed"], f.Metadata["fp_filtered"], f.Metadata["baseline_state"])}
+		if f.EvidenceRecord != nil {
+			k.context, k.pkg = f.EvidenceRecord.ContextProfile, f.EvidenceRecord.PackageStatus
+			if len(f.EvidenceRecord.CorroborationDetails) > 0 {
+				out = append(out, f)
+				continue
 			}
-			f.Reason = fmt.Sprintf("%s [%d occurrences in %s: %s]", g.baseReason, g.count, g.key.dir, sampleStr)
-			f.Metadata["count"] = g.count
-			f.Metadata["paths"] = g.paths
 		}
-		out = append(out, f)
+		if i, ok := groups[k]; ok {
+			group := &out[i]
+			if len(group.Members) == 0 {
+				original := report.CloneFinding(*group)
+				group.Members = []report.Finding{original}
+				group.Path = k.dir
+				group.Paths = []string{original.Path}
+				group.Hashes = nil
+				group.Snippet = nil
+				group.LineNumber = 0
+				group.Evidence = ""
+				if group.EvidenceRecord != nil {
+					group.EvidenceRecord.TargetPath = k.dir
+					group.EvidenceRecord.SHA256 = ""
+					group.EvidenceRecord.LineContent = ""
+					group.EvidenceRecord.LineNumber = 0
+				}
+			}
+			group.Members = append(group.Members, f)
+			group.Paths = append(group.Paths, f.Path)
+			group.Count = len(group.Members)
+			group.Reason = fmt.Sprintf("%s [%d occurrences in %s]", group.Members[0].Reason, group.Count, k.dir)
+			if group.Metadata == nil {
+				group.Metadata = make(map[string]interface{})
+			}
+			group.Metadata["count"], group.Metadata["paths"] = group.Count, group.Paths
+			if group.EvidenceRecord != nil {
+				group.EvidenceRecord.MatchedCondition = group.Reason
+			}
+		} else {
+			groups[k] = len(out)
+			out = append(out, report.CloneFinding(f))
+		}
 	}
+	report.SortFindings(out)
 	return out
 }
 
@@ -527,10 +529,6 @@ func NewScanner(cfg *config.Config, bus *events.EventBus, rep report.Reporter, l
 	if bus == nil {
 		bus = events.NewEventBus()
 	}
-	if rep != nil {
-		bus.AttachReporter(rep)
-	}
-
 	// Clamp YaraMaxFileSize to MemoryBudgetBytes
 	if cfg.Scan.MemoryBudgetBytes <= 0 {
 		cfg.Scan.MemoryBudgetBytes = config.DefaultMemoryBudget
@@ -698,7 +696,12 @@ func (s *Scanner) ResolveTargets() []string {
 }
 
 // Run executes the hunt scan with worker pool concurrency, module execution, and coverage tracking.
-func (s *Scanner) Run(ctx context.Context) error {
+func (s *Scanner) Run(ctx context.Context) (runErr error) {
+	defer func() {
+		if runErr != nil && ctx.Err() == nil {
+			s.bus.PublishContext(ctx, events.Error{Time: time.Now(), Module: "scan", Err: runErr, IsFatal: true})
+		}
+	}()
 	startTime := time.Now()
 	mode := "custom"
 	if s.cfg.Scan.Quick {
@@ -762,7 +765,7 @@ func (s *Scanner) Run(ctx context.Context) error {
 	}
 
 	// Publish initial scan event
-	s.bus.Publish(events.ScanStarted{
+	s.bus.PublishContext(ctx, events.ScanStarted{
 		Time:        startTime,
 		Version:     ver,
 		BuildDate:   bDate,
@@ -791,7 +794,9 @@ func (s *Scanner) Run(ctx context.Context) error {
 	var modulesFinishedList []events.ModuleFinished
 	moduleRep := &busReporter{
 		bus:          s.bus,
+		ctx:          ctx,
 		triageEngine: triageEng,
+		waivers:      BuildWaiverSet(s.cfg.Scan.Profile),
 		redactHosts:  s.cfg.Scan.RedactHosts,
 		hostname:     hostname,
 	}
@@ -807,6 +812,7 @@ func (s *Scanner) Run(ctx context.Context) error {
 	var skippedOversize atomic.Int64
 	var skippedPermission atomic.Int64
 	var skippedVanished atomic.Int64
+	var skippedError atomic.Int64
 	var skippedNotRegular atomic.Int64
 	var skippedExcluded atomic.Int64
 	var skippedSuppressed atomic.Int64
@@ -836,7 +842,7 @@ func (s *Scanner) Run(ctx context.Context) error {
 
 	if runFS {
 		fsStart := time.Now()
-		s.bus.Publish(events.ModuleStarted{
+		s.bus.PublishContext(ctx, events.ModuleStarted{
 			Time:        fsStart,
 			ModuleName:  "filesystem",
 			Description: "Scans filesystem locations for suspicious scripts, web shells, and suid anomalies",
@@ -902,7 +908,7 @@ func (s *Scanner) Run(ctx context.Context) error {
 							skippedOversize.Add(1)
 						} else if errors.Is(err, ErrPermission) {
 							skippedPermission.Add(1)
-							s.bus.Publish(events.Error{
+							s.bus.PublishContext(ctx, events.Error{
 								Time:    time.Now(),
 								Module:  "filesystem",
 								Path:    path,
@@ -911,7 +917,7 @@ func (s *Scanner) Run(ctx context.Context) error {
 							})
 						} else if errors.Is(err, ErrVanished) {
 							skippedVanished.Add(1)
-							s.bus.Publish(events.Error{
+							s.bus.PublishContext(ctx, events.Error{
 								Time:    time.Now(),
 								Module:  "filesystem",
 								Path:    path,
@@ -920,6 +926,9 @@ func (s *Scanner) Run(ctx context.Context) error {
 							})
 						} else if errors.Is(err, ErrNotRegularFile) {
 							skippedNotRegular.Add(1)
+						} else {
+							skippedError.Add(1)
+							s.bus.PublishContext(ctx, events.Error{Time: time.Now(), Module: "filesystem", Path: path, Err: err})
 						}
 						continue
 					}
@@ -941,7 +950,7 @@ func (s *Scanner) Run(ctx context.Context) error {
 					if scanned {
 						localDirCounts[filepath.Dir(path)]++
 						count := filesScanned.Add(1)
-						s.bus.Publish(events.FileScanned{
+						s.bus.PublishContext(ctx, events.FileScanned{
 							Time:     time.Now(),
 							Path:     path,
 							Duration: time.Since(fileStart),
@@ -950,7 +959,7 @@ func (s *Scanner) Run(ctx context.Context) error {
 						if count%100 == 0 {
 							elapsed := time.Since(startTime)
 							rate := float64(count) / elapsed.Seconds()
-							s.bus.Publish(events.Progress{
+							s.bus.PublishContext(ctx, events.Progress{
 								Time:          time.Now(),
 								CurrentFiles:  count,
 								FilesPerSec:   rate,
@@ -994,7 +1003,7 @@ func (s *Scanner) Run(ctx context.Context) error {
 					count := filesScanned.Load()
 					elapsed := time.Since(startTime)
 					rate := float64(count) / elapsed.Seconds()
-					s.bus.Publish(events.Progress{
+					s.bus.PublishContext(ctx, events.Progress{
 						Time:          time.Now(),
 						CurrentFiles:  count,
 						FilesPerSec:   rate,
@@ -1014,7 +1023,7 @@ func (s *Scanner) Run(ctx context.Context) error {
 							slog.String("path", path),
 							slog.Duration("timeout", fileTimeout),
 						)
-						s.bus.Publish(events.Error{
+						s.bus.PublishContext(ctx, events.Error{
 							Time:    time.Now(),
 							Module:  "filesystem",
 							Path:    path,
@@ -1026,7 +1035,7 @@ func (s *Scanner) Run(ctx context.Context) error {
 							go runWorker(newID)
 						} else if capExceeded {
 							s.logger.Warn("abandoned worker cap reached (8); scanning capacity and coverage are degraded")
-							s.bus.Publish(events.Error{
+							s.bus.PublishContext(ctx, events.Error{
 								Time:    time.Now(),
 								Module:  "filesystem",
 								Err:     errors.New("abandoned worker cap reached (8); coverage is degraded"),
@@ -1098,10 +1107,10 @@ func (s *Scanner) Run(ctx context.Context) error {
 				if err != nil {
 					if os.IsPermission(err) {
 						skippedPermission.Add(1)
-						s.bus.Publish(events.Error{Time: time.Now(), Module: "filesystem", Path: path, Err: err, IsFatal: false})
+						s.bus.PublishContext(ctx, events.Error{Time: time.Now(), Module: "filesystem", Path: path, Err: err, IsFatal: false})
 					} else if os.IsNotExist(err) {
 						skippedVanished.Add(1)
-						s.bus.Publish(events.Error{Time: time.Now(), Module: "filesystem", Path: path, Err: err, IsFatal: false})
+						s.bus.PublishContext(ctx, events.Error{Time: time.Now(), Module: "filesystem", Path: path, Err: err, IsFatal: false})
 					}
 					return nil
 				}
@@ -1161,7 +1170,7 @@ func (s *Scanner) Run(ctx context.Context) error {
 		watchdogCancel()
 
 		// Flush and deduplicate filesystem findings
-		rawFSFindings := s.accumulator.Flush()
+		rawFSFindings := s.accumulator.Raw()
 		for _, f := range rawFSFindings {
 			// Dedupe findings by (path, rule) across modules; persistence wins over filesystem
 			if f.Count <= 1 {
@@ -1193,20 +1202,6 @@ func (s *Scanner) Run(ctx context.Context) error {
 			}
 		}
 
-		for i := range fsFindings {
-			if s.cfg.Scan.RedactHosts {
-				report.RedactFinding(&fsFindings[i], hostname)
-			}
-			f := fsFindings[i]
-			if triageEng != nil {
-				triageEng.Evaluate(&f, "")
-			}
-			s.bus.Publish(events.FindingRaised{
-				Time:    time.Now(),
-				Finding: f,
-			})
-		}
-
 		fsMF := events.ModuleFinished{
 			Time:           time.Now(),
 			ModuleName:     "filesystem",
@@ -1216,13 +1211,29 @@ func (s *Scanner) Run(ctx context.Context) error {
 			Status:         "OK",
 		}
 		modulesFinishedList = append(modulesFinishedList, fsMF)
-		s.bus.Publish(fsMF)
 	}
 
 	// 3. Final Summary & Verdict Calculation
 	totalDuration := time.Since(startTime)
 	var totalFindings, alerts, warnings, notices, infos, affectedFiles int
-	allEmitted := append(moduleRep.all, fsFindings...)
+	allEmitted := append(moduleRep.Findings(), fsFindings...)
+
+	// Profile waivers: downgrade the selected host class's expected noise to
+	// INFO with an auditable note. Applied before ack/correlation so waived
+	// findings can never be re-escalated, and after collection so the live
+	// feed (busReporter) and the final report agree.
+	if waiverSet := BuildWaiverSet(s.cfg.Scan.Profile); waiverSet != nil {
+		waived := 0
+		for i := range allEmitted {
+			if waiverSet.Apply(&allEmitted[i]) {
+				waived++
+			}
+		}
+		if waived > 0 {
+			s.logger.Info("profile waivers applied",
+				slog.String("profile", waiverSet.Profile()), slog.Int("findings", waived))
+		}
+	}
 
 	// Post-scan systemd correlation: annotate findings whose paths are
 	// launched by boot-enabled units. Annotation-only (metadata); the
@@ -1290,6 +1301,30 @@ func (s *Scanner) Run(ctx context.Context) error {
 	}
 
 	allEmitted = report.CorrelateFindings(allEmitted)
+	allEmitted = groupFinalFindings(allEmitted, s.cfg)
+	for i := range modulesFinishedList {
+		if modulesFinishedList[i].ModuleName == "filesystem" {
+			count := 0
+			for _, finding := range allEmitted {
+				if finding.Module == "filesystem" {
+					count++
+				}
+			}
+			modulesFinishedList[i].FindingsCount = count
+			s.bus.PublishContext(ctx, modulesFinishedList[i])
+		}
+	}
+	if s.cfg.Scan.RedactHosts {
+		for i := range allEmitted {
+			report.RedactFinding(&allEmitted[i], hostname)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if walkErr != nil {
+		return walkErr
+	}
 
 	totalFindings = len(allEmitted)
 	for _, f := range allEmitted {
@@ -1342,6 +1377,8 @@ func (s *Scanner) Run(ctx context.Context) error {
 		SkippedNotRegular:   skippedNotRegular.Load(),
 		SkippedExcluded:     skippedExcluded.Load(),
 		SkippedTimeout:      skippedTimeout.Load(),
+		SkippedError:        skippedError.Load(),
+		ArchiveIncomplete:   s.archiveErrors.Load(),
 		HashedOversize:      hashedOversize.Load(),
 		Suppressed:          skippedSuppressed.Load(),
 		Acknowledged:        acknowledgedCount,
@@ -1426,18 +1463,31 @@ func (s *Scanner) Run(ctx context.Context) error {
 	})
 
 	verdict, verdictReason := events.ComputeVerdict(allEmitted, alerts, warnings, notices, s.cfg.Scan.VerdictNoticesThreshold, s.cfg.Scan.WeakRules, s.cfg.Scan.NeutralWarningRules)
-	partial := coverage.HasPartialCoverage() || len(modulesNotRun) > 0 || (os.Geteuid() != 0)
-
 	procCov, persistCov, usersCov, netCov, kernelCov := s.collectModuleCoverage(isOffline)
 
 	yCov := s.yaraEngine.Coverage()
-	if !yCov.CompiledIn {
-		modulesNotRun = append(modulesNotRun, "yara (not compiled in)")
-	} else if yCov.NotRunReason != "" {
+	if yCov.NotRunReason != "" {
 		modulesNotRun = append(modulesNotRun, fmt.Sprintf("yara (%s)", yCov.NotRunReason))
+	} else if !s.yaraEngine.Enabled() {
+		modulesNotRun = append(modulesNotRun, "yara (no active signature engine)")
 	} else if yCov.DemoRulesOnly {
 		modulesNotRun = append(modulesNotRun, "yara (demo rules only, no real rule set loaded)")
 	}
+	// Some backends already count scan errors. Preserve their total without
+	// double-counting errors observed at the orchestration boundary.
+	if n := s.signatureErrors.Load(); n > yCov.SkippedError {
+		yCov.SkippedError = n
+	}
+	missingModule := false
+	for _, status := range modulesNotRun {
+		if !strings.Contains(strings.ToLower(status), "not applicable") {
+			missingModule = true
+		}
+	}
+	partial := coverage.HasPartialCoverage() || missingModule || os.Geteuid() != 0 ||
+		yCov.RulesFailed > 0 || yCov.SkippedError > 0 || yCov.SkippedTimeout > 0 || yCov.SkippedOversize > 0 ||
+		s.archiveErrors.Load() > 0 ||
+		(runFS && coverage.FilesScanned == 0)
 
 	if s.cfg.Scan.RedactHosts {
 		for i := range coverage.OversizeFiles {
@@ -1468,7 +1518,7 @@ func (s *Scanner) Run(ctx context.Context) error {
 		}
 	}
 
-	s.bus.Publish(events.ScanFinished{
+	finished := events.ScanFinished{
 		Time:                 time.Now(),
 		TotalDuration:        totalDuration,
 		FilesScanned:         filesScanned.Load(),
@@ -1494,40 +1544,16 @@ func (s *Scanner) Run(ctx context.Context) error {
 		YARAActive:           s.yaraEngine != nil && s.yaraEngine.Enabled(),
 		YARAStatus:           s.yaraEngine.StatusString(),
 		AcknowledgedWarnings: acknowledgedWarnings,
-	})
+		Findings:             allEmitted,
+	}
 
+	var outputErr error
 	if s.cfg.Scan.HTMLOut != "" {
 		var posture, rationale string
 		var actions []htmlreport.RemediationAction
 		var timing map[string]string
 		if s.executiveAssessmentFn != nil {
-			posture, rationale, actions, timing = s.executiveAssessmentFn(allEmitted, events.ScanFinished{
-				Time:                 time.Now(),
-				TotalDuration:        totalDuration,
-				FilesScanned:         filesScanned.Load(),
-				Coverage:             coverage,
-				TotalFindings:        totalFindings,
-				Alerts:               alerts,
-				Warnings:             warnings,
-				Notices:              notices,
-				Infos:                infos,
-				AffectedFiles:        affectedFiles,
-				Verdict:              verdict,
-				VerdictReason:        verdictReason,
-				TopRules:             topRules,
-				Partial:              partial,
-				ModulesNotRun:        modulesNotRun,
-				StartupNotices:       startupNotices,
-				ProcessCoverage:      procCov,
-				PersistenceCoverage:  persistCov,
-				UsersCoverage:        usersCov,
-				NetworkCoverage:      netCov,
-				KernelCoverage:       kernelCov,
-				YARACoverage:         &yCov,
-				YARAActive:           s.yaraEngine != nil && s.yaraEngine.Enabled(),
-				YARAStatus:           s.yaraEngine.StatusString(),
-				AcknowledgedWarnings: acknowledgedWarnings,
-			})
+			posture, rationale, actions, timing = s.executiveAssessmentFn(allEmitted, finished)
 		}
 
 		reportData := htmlreport.HTMLReportData{
@@ -1576,11 +1602,46 @@ func (s *Scanner) Run(ctx context.Context) error {
 			DurationBreakdown:    timing,
 		}
 		if err := htmlreport.WriteHTMLReport(s.cfg.Scan.HTMLOut, reportData); err != nil {
-			s.logger.Warn("failed to write HTML report", slog.Any("error", err), slog.String("path", s.cfg.Scan.HTMLOut))
-			s.bus.Publish(events.Error{Time: time.Now(), Module: "report", Path: s.cfg.Scan.HTMLOut, Err: err, IsFatal: false})
+			s.bus.PublishContext(ctx, events.Error{Time: time.Now(), Module: "report", Path: s.cfg.Scan.HTMLOut, Err: err, IsFatal: false})
+			outputErr = fmt.Errorf("write HTML report %q: %w", s.cfg.Scan.HTMLOut, err)
 		} else {
 			s.logger.Info("wrote HTML report", slog.String("path", s.cfg.Scan.HTMLOut))
 		}
+	}
+
+	if finalizer, ok := s.reporter.(report.Finalizer); ok {
+		if err := finalizer.Finalize(allEmitted); err != nil {
+			s.bus.PublishContext(ctx, events.Error{Time: time.Now(), Module: "report", Err: err, IsFatal: false})
+			outputErr = errors.Join(outputErr, fmt.Errorf("finalize scan report: %w", err))
+		}
+	} else if s.reporter != nil {
+		for _, finding := range allEmitted {
+			s.reporter.Report(finding)
+		}
+	}
+	if outputErr != nil {
+		return outputErr
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.cfg.Scan.BaselineOut != "" {
+		if err := SaveBaseline(s.cfg.Scan.BaselineOut, allEmitted, hostname, mode, s.cfg.Scan.Paths); err != nil {
+			return fmt.Errorf("write baseline: %w", err)
+		}
+	}
+	for _, finding := range allEmitted {
+		if finding.Module == "filesystem" {
+			if err := s.bus.PublishContext(ctx, events.FindingRaised{Time: time.Now(), Finding: finding}); err != nil {
+				return err
+			}
+		}
+	}
+	if losses := s.bus.CriticalDeliveryLosses(); losses > 0 {
+		return fmt.Errorf("scan event delivery incomplete: %d critical delivery failure(s)", losses)
+	}
+	if err := s.bus.PublishContext(ctx, finished); err != nil {
+		return fmt.Errorf("publish scan completion: %w", err)
 	}
 
 	s.logger.Info("threat hunting scan completed",

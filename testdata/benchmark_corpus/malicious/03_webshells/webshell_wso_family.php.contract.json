@@ -1,0 +1,14 @@
+{
+  "id": "MAL-WEB-101",
+  "name": "WSO-Style File Manager Webshell",
+  "category": "MALICIOUS",
+  "subcategory": "webshells",
+  "target_path": "webshell_wso_family.php",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "MALICIOUS",
+    "allowed_severities": ["ALERT"],
+    "expected_rules": ["Webshell_PHP_Generic_Backdoor"],
+    "mitre_technique": "T1505.003"
+  }
+}

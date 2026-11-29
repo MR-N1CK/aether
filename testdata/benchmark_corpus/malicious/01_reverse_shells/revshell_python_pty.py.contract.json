@@ -1,0 +1,17 @@
+{
+  "id": "MAL-REV-101",
+  "name": "Python PTY Reverse Shell",
+  "category": "MALICIOUS",
+  "subcategory": "reverse_shells",
+  "target_path": "revshell_python_pty.py",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "MALICIOUS",
+    "allowed_severities": ["ALERT"],
+    "evidence_strength": "StrengthDirect",
+    "min_confidence": "HIGH",
+    "expected_rules": ["Script_Reverse_Shell_Inline"],
+    "mitre_technique": "T1059.006",
+    "expected_rationale_contains": "malware"
+  }
+}

@@ -396,6 +396,17 @@ func (m *Model) handleScanEvent(e events.Event) tea.Cmd {
 		}
 
 	case events.ScanFinished:
+		if ev.Findings != nil {
+			m.findings = report.CloneFindings(ev.Findings)
+			m.worstFinding = nil
+			for i := range m.findings {
+				if m.worstFinding == nil || severityRank(m.findings[i].Severity) > severityRank(m.worstFinding.Severity) {
+					f := m.findings[i]
+					m.worstFinding = &f
+				}
+			}
+			m.findingsDirty = true
+		}
 		m.scanFinished = true
 		m.finishedAt = time.Now()
 		m.finishEvent = &ev
@@ -408,6 +419,13 @@ func (m *Model) handleScanEvent(e events.Event) tea.Cmd {
 		}
 		if m.state != stateDetail && m.state != stateSplash {
 			m.state = stateFinished
+		}
+	case events.Error:
+		if ev.IsFatal {
+			if m.cancelScan != nil {
+				m.cancelScan()
+			}
+			return tea.Quit
 		}
 	}
 	return nil
@@ -797,12 +815,12 @@ func (m Model) threatScore() int {
 		return 0
 	}
 	base := 0
-	switch m.worstFinding.Severity {
-	case report.SeverityCritical, report.SeverityAlert:
+	switch report.CanonicalSeverity(m.worstFinding.Severity) {
+	case report.SeverityAlert:
 		base = 90
-	case report.SeverityHigh, report.SeverityWarning:
+	case report.SeverityWarning:
 		base = 62
-	case report.SeverityMedium, report.SeverityNotice:
+	case report.SeverityNotice:
 		base = 38
 	default:
 		base = 12
@@ -837,10 +855,10 @@ func (m *Model) recordHeatBucket(sev report.Severity) {
 	for len(m.heatBuckets) <= idx {
 		m.heatBuckets = append(m.heatBuckets, heatBucket{})
 	}
-	switch sev {
-	case report.SeverityAlert, report.SeverityCritical:
+	switch report.CanonicalSeverity(sev) {
+	case report.SeverityAlert:
 		m.heatBuckets[idx].alerts++
-	case report.SeverityWarning, report.SeverityHigh, report.SeverityMedium:
+	case report.SeverityWarning:
 		m.heatBuckets[idx].warnings++
 	default:
 		m.heatBuckets[idx].notices++

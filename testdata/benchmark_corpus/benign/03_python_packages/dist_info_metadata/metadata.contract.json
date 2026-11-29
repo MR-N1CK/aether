@@ -6,6 +6,7 @@
   "target_path": "METADATA",
   "is_package_owned": true,
   "package_name": "python3-example",
+  "package_sha256": "1472b5b24983847fa948602c5030d386f27c3f121eb5e57e53fd49b275bd069d",
   "expected": {
     "verdict": "SAFE",
     "allowed_severities": ["NOTICE", "INFO"],

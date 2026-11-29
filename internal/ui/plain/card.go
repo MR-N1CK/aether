@@ -130,20 +130,11 @@ func RenderFindingCard(w io.Writer, f report.Finding, th *theme.Theme) {
 		borderColor = lipgloss.Color(report.VerdictHex(f.Verdict))
 		badgeBg = lipgloss.Color(report.PaletteInfoDimHex)
 	default:
-		switch f.Severity {
-		case report.SeverityCritical, report.SeverityAlert:
-			borderColor = lipgloss.Color(report.SeverityHex(f.Severity))
-			badgeBg = lipgloss.Color(report.SeverityDimHex(f.Severity))
-		case report.SeverityHigh, report.SeverityWarning:
-			borderColor = lipgloss.Color(report.SeverityHex(f.Severity))
-			badgeBg = lipgloss.Color(report.SeverityDimHex(f.Severity))
-		case report.SeverityMedium, report.SeverityNotice:
-			borderColor = lipgloss.Color(report.SeverityHex(f.Severity))
-			badgeBg = lipgloss.Color(report.SeverityDimHex(f.Severity))
-		default:
-			borderColor = lipgloss.Color(report.PaletteInfoDimHex)
-			badgeBg = lipgloss.Color(report.PaletteInfoDimHex)
-		}
+		// Canonical severity bands: every legacy label folds through
+		// report.CanonicalSeverity, and the color itself comes from the
+		// palette registry, so the card can never disagree with the TUI.
+		borderColor = lipgloss.Color(report.SeverityHex(f.Severity))
+		badgeBg = lipgloss.Color(report.SeverityDimHex(f.Severity))
 	}
 
 	badge := lipgloss.NewStyle().

@@ -39,14 +39,16 @@ const (
 	PaletteRoseTintHex  = "#FDA4AF" // alert-tinted secondary ink
 )
 
-// SeverityHex maps a severity to its canonical palette color.
+// SeverityHex maps a severity to its canonical palette color. Legacy
+// severity names fold through CanonicalSeverity, so every surface agrees
+// on the color of every label.
 func SeverityHex(s Severity) string {
-	switch s {
-	case SeverityCritical, SeverityAlert, SeverityHigh:
+	switch CanonicalSeverity(s) {
+	case SeverityAlert:
 		return PaletteAlertHex
-	case SeverityWarning, SeverityMedium:
+	case SeverityWarning:
 		return PaletteWarningHex
-	case SeverityNotice, SeverityLow:
+	case SeverityNotice:
 		return PaletteNoticeHex
 	default:
 		return PaletteInfoHex
@@ -55,12 +57,12 @@ func SeverityHex(s Severity) string {
 
 // SeverityDimHex maps a severity to its canonical dimmed background color.
 func SeverityDimHex(s Severity) string {
-	switch s {
-	case SeverityCritical, SeverityAlert, SeverityHigh:
+	switch CanonicalSeverity(s) {
+	case SeverityAlert:
 		return PaletteAlertDimHex
-	case SeverityWarning, SeverityMedium:
+	case SeverityWarning:
 		return PaletteWarningDimHex
-	case SeverityNotice, SeverityLow:
+	case SeverityNotice:
 		return PaletteNoticeDimHex
 	default:
 		return PaletteInfoDimHex

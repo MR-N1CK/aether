@@ -48,6 +48,7 @@ const (
 	DefaultScoreProcRootWritable     = 70 // WARNING
 	DefaultScoreProcRootNonRootOwner = 20 // NOTICE
 	DefaultScoreProcHiddenPID        = 85 // ALERT
+	DefaultScoreLocalIPCStdio        = 25 // NOTICE (stdio on Unix-domain socketpair: local IPC, not a reverse shell)
 	DefaultContainerScoreReduction   = 20 // Score reduction for container processes
 
 	// Default persistence hunting score thresholds
@@ -304,6 +305,7 @@ type ScanConfig struct {
 	DemoRules                  bool          `yaml:"demo_rules"`
 	RulesDir                   string        `yaml:"rules_dir"`
 	FPFilterFiles              []string      `yaml:"fp_filter_files"` // false-positive filter YAML files (Loki-style rule+path suppressions)
+	Profile                    string        `yaml:"profile"`         // built-in FP waiver profile: "", "developer", "desktop", "server"
 	BaselineFile               string        `yaml:"baseline_file"`   // delta mode: classify findings against this baseline snapshot
 	BaselineOut                string        `yaml:"baseline_out"`    // write a baseline snapshot from this scan's findings
 	TrustRulesDir              bool          `yaml:"trust_rules_dir"`

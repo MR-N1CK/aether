@@ -157,6 +157,15 @@ func (m *Module) Run(ctx context.Context, cfg *config.Config, rep report.Reporte
 	var hashingDur time.Duration
 	hashCache := make(map[devInoKey]*hasher.HashStreamResult)
 
+	// Unix-domain socket table: one read per run, used to distinguish local
+	// IPC socketpairs from network redirections in the reverse-shell check.
+	// A load failure leaves the set nil and the check fails closed (ALERT).
+	unixInodes, unixErr := LoadUnixSocketInodes(m.procRoot)
+	if unixErr != nil {
+		m.logger.Warn("could not read Unix socket table; reverse-shell IPC downgrade disabled",
+			slog.String("error", unixErr.Error()))
+	}
+
 	groups := make(map[processGroupKey]*groupedProcessFinding)
 	var groupKeys []processGroupKey
 
@@ -227,7 +236,7 @@ func (m *Module) Run(ctx context.Context, cfg *config.Config, rep report.Reporte
 		if s := CheckRootWritableExe(info, cfg); s != nil {
 			signals = append(signals, s)
 		}
-		if s := CheckProcessReverseShell(info, cfg); s != nil {
+		if s := CheckProcessReverseShell(info, cfg, unixInodes); s != nil {
 			signals = append(signals, s)
 		}
 		if s := CheckContainerCapabilities(info, m.selfMntNs, cfg); s != nil {
@@ -263,7 +272,7 @@ func (m *Module) Run(ctx context.Context, cfg *config.Config, rep report.Reporte
 				initialSeverity = report.SeverityWarning
 			}
 
-			if initialSeverity >= report.SeverityWarning {
+			if report.SeverityRank(initialSeverity) >= report.SeverityRank(report.SeverityWarning) {
 				maxSize := cfg.Scan.MaxFileSize
 				if maxSize <= 0 {
 					maxSize = config.DefaultMaxFileSize
@@ -291,29 +300,26 @@ func (m *Module) Run(ctx context.Context, cfg *config.Config, rep report.Reporte
 			}
 
 			if procHashes != nil {
-				// 1. Allowlist check: suppresses heuristic findings
+				// Exact malicious IOCs outrank conflicting known-good policy.
 				if m.iocEngine != nil {
-					if isAllowlisted, _ := m.iocEngine.IsAllowlisted(procHashes.Hashes.SHA256); isAllowlisted {
-						signals = nil // Clear heuristic signals on allowlist match
-					} else {
-						// 2. Hash IOC checks
-						if match := m.iocEngine.CheckHash(procHashes.Hashes.SHA256); match != nil {
-							hashMatch = match
-						} else if match := m.iocEngine.CheckHash(procHashes.Hashes.SHA1); match != nil {
-							hashMatch = match
-						} else if match := m.iocEngine.CheckHash(procHashes.Hashes.MD5); match != nil {
-							hashMatch = match
-						}
+					if match := m.iocEngine.CheckHash(procHashes.Hashes.SHA256); match != nil {
+						hashMatch = match
+					} else if match := m.iocEngine.CheckHash(procHashes.Hashes.SHA1); match != nil {
+						hashMatch = match
+					} else if match := m.iocEngine.CheckHash(procHashes.Hashes.MD5); match != nil {
+						hashMatch = match
+					}
 
-						if hashMatch != nil {
-							signals = append(signals, &ProcessSignal{
-								RuleName:   hashMatch.RuleName,
-								Reason:     hashMatch.Reason,
-								Score:      hashMatch.Score,
-								Severity:   hashMatch.Severity,
-								IsIOCMatch: true,
-							})
-						}
+					if hashMatch != nil {
+						signals = append(signals, &ProcessSignal{
+							RuleName:   hashMatch.RuleName,
+							Reason:     hashMatch.Reason,
+							Score:      hashMatch.Score,
+							Severity:   hashMatch.Severity,
+							IsIOCMatch: true,
+						})
+					} else if isAllowlisted, _ := m.iocEngine.IsAllowlisted(procHashes.Hashes.SHA256); isAllowlisted {
+						signals = nil
 					}
 				}
 			}

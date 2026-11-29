@@ -674,11 +674,13 @@ func RenderFractionalBar(width int, ratio float64, filledStyle, emptyStyle lipgl
 }
 
 // SeverityBadge renders a styled badge with distinct colorblind textual markers for the given severity.
+// Legacy severity names fold through report.CanonicalSeverity so every
+// surface renders the same badge for the same label.
 func (t *Theme) SeverityBadge(sev report.Severity) string {
 	var s lipgloss.Style
 	var label string
 
-	switch sev {
+	switch report.CanonicalSeverity(sev) {
 	case report.SeverityAlert:
 		s = t.BadgeAlert
 		label = "! ALERT"
@@ -688,12 +690,9 @@ func (t *Theme) SeverityBadge(sev report.Severity) string {
 	case report.SeverityNotice:
 		s = t.BadgeNotice
 		label = "* NOTE "
-	case report.SeverityInfo:
-		s = t.BadgeInfo
-		label = "i INFO "
 	default:
 		s = t.BadgeInfo
-		label = string(sev)
+		label = "i INFO "
 	}
 
 	return s.Render(fmt.Sprintf("[%s]", label))
@@ -701,7 +700,7 @@ func (t *Theme) SeverityBadge(sev report.Severity) string {
 
 // SeverityStyle returns the appropriate styling for a given severity.
 func (t *Theme) SeverityStyle(sev report.Severity) lipgloss.Style {
-	switch sev {
+	switch report.CanonicalSeverity(sev) {
 	case report.SeverityAlert:
 		return t.BadgeAlert
 	case report.SeverityWarning:
@@ -720,14 +719,14 @@ func (t *Theme) PillBadge(label string, sev report.Severity) string {
 	}
 
 	var bg, fg lipgloss.Color
-	switch sev {
-	case report.SeverityAlert, report.SeverityCritical:
+	switch report.CanonicalSeverity(sev) {
+	case report.SeverityAlert:
 		bg = ColorAlert
 		fg = lipgloss.Color("#FFFFFF")
-	case report.SeverityWarning, report.SeverityHigh:
+	case report.SeverityWarning:
 		bg = ColorWarning
 		fg = lipgloss.Color("#000000")
-	case report.SeverityNotice, report.SeverityMedium:
+	case report.SeverityNotice:
 		bg = ColorNotice
 		fg = lipgloss.Color("#000000")
 	default:

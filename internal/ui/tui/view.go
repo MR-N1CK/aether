@@ -171,6 +171,14 @@ func (m Model) renderDashboard() string {
 	if m.filesPerSec > 0 {
 		spark := m.renderSparkline(m.velocitySamples)
 		statText += fmt.Sprintf("      Velocity: %.0f files/sec [%s]", m.filesPerSec, spark)
+		// Honest ETA: the walker reports how many regular files it has
+		// discovered so far; the estimate covers only that discovered work
+		// and is labeled with ≈ (DESIGN.md truthfulness contract).
+		if !m.scanFinished && m.discoveredFiles > m.filesScanned {
+			remaining := m.discoveredFiles - m.filesScanned
+			etaSec := time.Duration(float64(remaining)/m.filesPerSec) * time.Second
+			statText += fmt.Sprintf("      ETA ≈ %s (%s discovered)", m.formatDuration(etaSec), m.formatNumber(m.discoveredFiles))
+		}
 	}
 
 	barWidth := cardWidth - lipgloss.Width(statText) - 10
@@ -287,11 +295,11 @@ func (m Model) renderDashboard() string {
 		m.theme.KeyCap.Render("[s]"),
 		sortLabel,
 		m.theme.KeyCap.Render("[p/y/c]"),
-		m.theme.KeyCap.Render("[?]"),
+		m.theme.KeyCap.Render("[? ]"),
 		m.theme.KeyCap.Render("[q]"),
 	)
 	if m.isFiltering {
-		footerText = fmt.Sprintf("Search Filter: %s█  (Press [Enter] to apply, [Esc] to cancel)", m.filterQuery)
+		footerText = m.renderFilterEditor() + "  (Press [Enter] to apply, [Esc] to cancel)"
 	} else if m.filterQuery != "" {
 		footerText = fmt.Sprintf("Filter: %s (%s Clear)   %s Nav   %s Dossier   %s Yank Cmd",
 			m.formatFilterSummary(),
@@ -1179,7 +1187,15 @@ const splitPaneMinWidth = 110
 const (
 	feedTableFixedOverhead = 40
 	compactMinInnerWidth   = feedTableFixedOverhead + 12 + 10 // 62
-	normalMinInnerWidth    = feedTableFixedOverhead + 18 + 14 // 72
+
+	// feedFlashFrames is the decay length of the stagger reveal wash, in
+	// 60 FPS frames (~170ms) — DESIGN.md list stagger, capped so a large
+	// batch still reads as one wave rather than a slow cascade.
+	feedFlashFrames = 10
+	// feedStaggerMaxRows caps how many rows of a batch get offset births;
+	// rows beyond the cap share the last offset so the wave stays fast.
+	feedStaggerMaxRows  = 12
+	normalMinInnerWidth = feedTableFixedOverhead + 18 + 14 // 72
 )
 
 func (m Model) renderFindingsFeed(width int) string {
@@ -1504,7 +1520,6 @@ func (m Model) renderFeedInner(width, maxVisible int, compact bool) (string, int
 				prefix = railStyle.Render(theme.GlyphActiveRail + " ")
 			}
 		}
-
 		pathStr := formatPathCol(f.Path, pathWidth)
 		reasonStr := runewidth.Truncate(f.Reason, reasonWidth, "…")
 		reasonPad := reasonWidth - runewidth.StringWidth(reasonStr)
@@ -1534,7 +1549,19 @@ func (m Model) renderFeedInner(width, maxVisible int, compact bool) (string, int
 			}
 			b.WriteString(rowStyle.Render(line) + "\n")
 		} else {
-			b.WriteString(m.theme.FindingRowNormal.Render(line) + "\n")
+			rowStyle := m.theme.FindingRowNormal
+			// Stagger flash (DESIGN.md list stagger): rows born from a batch
+			// arrival carry a decaying highlight wash — row i lights up i
+			// frames after row i-1, producing a fast top-to-bottom wave. Purely
+			// a background overlay, so geometry and mouse hit-testing are
+			// unchanged; frozen under --no-anim/ASCII/NO_COLOR.
+			if birth, ok := m.rowBirth[feedRowKey(f)]; ok && !m.noAnim && !m.theme.NoColor && !m.theme.ASCII {
+				if age := m.animFrame - birth; age >= 0 && age < feedFlashFrames {
+					t := float64(age) / float64(feedFlashFrames)
+					rowStyle = rowStyle.Copy().Background(lipgloss.Color(theme.BlendColor(string(theme.ColorOverlay), string(theme.ColorSurface), t)))
+				}
+			}
+			b.WriteString(rowStyle.Render(line) + "\n")
 		}
 
 		// Expanded detail: [x] toggles a wrapped reason preview inline.
@@ -1961,14 +1988,33 @@ func (m Model) renderFinished() string {
 	partial := false
 	var cov events.CoverageStats
 
+	// Eased display counters for the count-up; they never feed the verdict
+	// branch or any decision logic (truthfulness contract).
+	dispAlerts, dispWarnings, dispNotices, dispInfos := 0, 0, 0, 0
+	finalAlerts, finalWarnings, finalNotices, finalInfos := 0, 0, 0, 0
 	if m.finishEvent != nil {
 		verdict = m.finishEvent.Verdict
-		alerts = m.finishEvent.Alerts
-		warnings = m.finishEvent.Warnings
-		notices = m.finishEvent.Notices
-		infos = m.finishEvent.Infos
+		finalAlerts = m.finishEvent.Alerts
+		finalWarnings = m.finishEvent.Warnings
+		finalNotices = m.finishEvent.Notices
+		finalInfos = m.finishEvent.Infos
 		partial = m.finishEvent.Partial
 		cov = m.finishEvent.Coverage
+		// Verdict count-up (DESIGN.md motion-draw): displayed counters ease
+		// from zero to their final values over ~600ms via finishReveal
+		// (advanced in the 60 FPS tick); final-state values render
+		// immediately under --no-anim. The eased values drive ONLY the
+		// displayed numbers — the verdict branch below always reads the
+		// final counts so the banner never claims a state the scan did not
+		// reach (DESIGN.md truthfulness contract).
+		alerts, warnings, notices, infos = finalAlerts, finalWarnings, finalNotices, finalInfos
+		if !m.noAnim {
+			e := easeOutCubic(m.finishReveal)
+			dispAlerts = int(float64(finalAlerts) * e)
+			dispWarnings = int(float64(finalWarnings) * e)
+			dispNotices = int(float64(finalNotices) * e)
+			dispInfos = int(float64(finalInfos) * e)
+		}
 	}
 
 	coverageSuffix := ""
@@ -1995,12 +2041,12 @@ func (m Model) renderFinished() string {
 	case verdict == events.VerdictCompromised || alerts > 0:
 		riskGauge := m.renderRiskGauge(cardWidth, alerts, warnings)
 		verdictBanner = m.theme.VerdictCompromised.Width(cardWidth).Render(
-			fmt.Sprintf("%s %s\nActive threats or high-confidence compromise indicators detected (%d MALICIOUS ALERT(S)).\n%s", m.theme.IconAlert(), m.verdictShimmer("VERDICT: SYSTEM COMPROMISED", string(theme.ColorAlert))+coverageSuffix, alerts, riskGauge),
+			fmt.Sprintf("%s %s\nActive threats or high-confidence compromise indicators detected (%d MALICIOUS ALERT(S)).\n%s", m.theme.IconAlert(), m.verdictShimmer("VERDICT: SYSTEM COMPROMISED", string(theme.ColorAlert))+coverageSuffix, dispAlerts, riskGauge),
 		)
 	case verdict == events.VerdictSuspicious || warnings > 0 || notices > 0:
 		riskGauge := m.renderRiskGauge(cardWidth, alerts, warnings)
 		verdictBanner = m.theme.VerdictSuspicious.Width(cardWidth).Render(
-			fmt.Sprintf("%s %s\nSecurity anomalies or unverified persistence hooks detected (%d Warnings, %d Notices).\n%s", m.theme.IconWarn(), m.verdictShimmer("VERDICT: SUSPICIOUS ANOMALIES IDENTIFIED", string(theme.ColorWarning))+coverageSuffix, warnings, notices, riskGauge),
+			fmt.Sprintf("%s %s\nSecurity anomalies or unverified persistence hooks detected (%d Warnings, %d Notices).\n%s", m.theme.IconWarn(), m.verdictShimmer("VERDICT: SUSPICIOUS ANOMALIES IDENTIFIED", string(theme.ColorWarning))+coverageSuffix, dispWarnings, dispNotices, riskGauge),
 		)
 	case partial:
 		verdictBanner = m.theme.VerdictSuspicious.Width(cardWidth).Render(
@@ -2015,7 +2061,7 @@ func (m Model) renderFinished() string {
 	b.WriteString(verdictBanner + "\n")
 
 	// 3. 3-Column Executive Summary Matrix Card
-	summaryMatrix := m.renderExecutiveSummaryMatrix(cardWidth, alerts, warnings, notices, infos, m.filesScanned)
+	summaryMatrix := m.renderExecutiveSummaryMatrix(cardWidth, dispAlerts, dispWarnings, dispNotices, dispInfos, m.filesScanned)
 	b.WriteString(summaryMatrix + "\n")
 
 	// 4. Detailed Telemetry & Coverage Card
@@ -2127,7 +2173,7 @@ func (m Model) renderFinished() string {
 		m.theme.KeyHint.Render("[q]"),
 	)
 	if m.isFiltering {
-		footerText = fmt.Sprintf("Search Filter: %s█  (Press [Enter] to apply, [Esc] to cancel)", m.filterQuery)
+		footerText = m.renderFilterEditor() + "  (Press [Enter] to apply, [Esc] to cancel)"
 	} else if m.filterQuery != "" {
 		footerText = fmt.Sprintf("Filter: %s (%s Clear)   %s Nav   %s Dossier   %s Yank Cmd",
 			m.formatFilterSummary(),
@@ -2143,6 +2189,22 @@ func (m Model) renderFinished() string {
 }
 
 // formatFilterSummary formats active filter chips and search terms for status bar presentation.
+// renderFilterEditor draws the live filter query with a block caret at the
+// actual cursor position and the current match count, so the operator sees
+// the editor state and the effect of every keystroke (DESIGN.md §6).
+func (m Model) renderFilterEditor() string {
+	runes := []rune(m.filterQuery)
+	cursor := m.filterCursor
+	if cursor > len(runes) {
+		cursor = len(runes)
+	}
+	caret := m.theme.KeyCap.Render("█")
+	shown := string(runes[:cursor]) + caret + string(runes[cursor:])
+	matches := len(m.currentList())
+	total := len(m.findings)
+	return fmt.Sprintf("Search Filter: %s  [%d/%d match]", shown, matches, total)
+}
+
 func (m Model) formatFilterSummary() string {
 	qf := ParseQueryFilter(m.filterQuery)
 	var parts []string

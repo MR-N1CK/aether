@@ -107,7 +107,11 @@ type Model struct {
 	selectedIndex int
 	isFiltering   bool
 	filterQuery   string
-	sortBy        sortMode
+	// filterCursor is the caret position inside filterQuery (rune index).
+	// The filter is a real single-line editor: arrows/Ctrl+A/E move, Ctrl+U
+	// clears, Ctrl+W deletes the previous word (DESIGN.md §6).
+	filterCursor int
+	sortBy       sortMode
 
 	// Completion metrics
 	scanFinished bool
@@ -116,6 +120,9 @@ type Model struct {
 	// Enhanced UX & Animation state
 	smoothFilesScanned   float64
 	velocitySamples      []float64
+	discoveredFiles      int64          // walker-known files so far; basis for the ETA estimate
+	finishReveal         float64        // 0..1 eased reveal driving the verdict count-up
+	rowBirth             map[string]int // feedRowKey -> animFrame when the row first appeared (stagger reveal)
 	activeTab            int
 	dashboardTab         int
 	modalScrollY         int
@@ -189,6 +196,7 @@ func NewModel(ctx context.Context, cancel context.CancelFunc, sub *events.Subscr
 		findings:        make([]report.Finding, 0),
 		visible:         make([]report.Finding, 0),
 		velocitySamples: make([]float64, 0, 24),
+		rowBirth:        make(map[string]int),
 		activeTab:       0,
 		dashboardTab:    0,
 		sortBy:          sortBySeverity,
@@ -274,6 +282,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.smoothFilesScanned = float64(m.filesScanned)
 		}
+		// Verdict count-up: when the scan finishes, the finished screen's
+		// severity counters ease from zero to their final values over ~600ms
+		// (DESIGN.md motion-draw). easeOutCubic keeps the settle gentle.
+		if m.scanFinished && m.finishReveal < 1 {
+			m.finishReveal = clamp01(m.finishReveal + 1.0/36.0) // ~600ms at 60 FPS
+		}
 
 		var spCmd tea.Cmd
 		m.spinner, spCmd = m.spinner.Update(msg)
@@ -356,6 +370,16 @@ func (m *Model) handleScanEvent(e events.Event) tea.Cmd {
 		m.findings = append(m.findings, ev.Finding)
 		m.findingsDirty = true
 		m.lastActivity = time.Now()
+		// Stagger reveal birth: record the frame this row first appeared so
+		// renderFeedInner can fade it in over the next few frames (DESIGN.md
+		// list stagger, 20ms/row capped at 8 rows). Rows born before anim
+		// was ready (or under --no-anim) render at full opacity.
+		if m.rowBirth == nil {
+			m.rowBirth = make(map[string]int)
+		}
+		if _, seen := m.rowBirth[feedRowKey(ev.Finding)]; !seen {
+			m.rowBirth[feedRowKey(ev.Finding)] = m.animFrame
+		}
 		if ev.Finding.Severity == report.SeverityAlert || ev.Finding.Severity == report.SeverityCritical {
 			m.lastAlertAt = time.Now()
 			// One bell per scan on the first ALERT: bubbletea v1 has no
@@ -390,6 +414,9 @@ func (m *Model) handleScanEvent(e events.Event) tea.Cmd {
 		m.filesScanned = ev.CurrentFiles
 		m.lastActivity = time.Now()
 		m.filesPerSec = ev.FilesPerSec
+		if ev.DiscoveredFiles > m.discoveredFiles {
+			m.discoveredFiles = ev.DiscoveredFiles
+		}
 		m.velocitySamples = append(m.velocitySamples, ev.FilesPerSec)
 		if len(m.velocitySamples) > 24 {
 			m.velocitySamples = m.velocitySamples[len(m.velocitySamples)-24:]
@@ -403,6 +430,19 @@ func (m *Model) handleScanEvent(e events.Event) tea.Cmd {
 				if m.worstFinding == nil || severityRank(m.findings[i].Severity) > severityRank(m.worstFinding.Severity) {
 					f := m.findings[i]
 					m.worstFinding = &f
+				}
+			}
+			// Stagger reveal for the batch arrival: row i's flash begins i
+			// frames after row i-1 (capped), so the finished feed lights up
+			// as a fast top-to-bottom wave instead of popping in at once.
+			if m.rowBirth == nil {
+				m.rowBirth = make(map[string]int)
+			}
+			offset := 0
+			for i := range m.findings {
+				m.rowBirth[feedRowKey(m.findings[i])] = m.animFrame + offset
+				if offset < feedStaggerMaxRows {
+					offset++
 				}
 			}
 			m.findingsDirty = true
@@ -503,25 +543,84 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 
 	// Filter input mode
 	if m.isFiltering {
-		switch msg.Type {
-		case tea.KeyEnter:
+		switch msg.String() {
+		case "enter":
 			m.isFiltering = false
 			return nil
-		case tea.KeyEsc:
+		case "esc":
 			m.isFiltering = false
 			m.filterQuery = ""
+			m.filterCursor = 0
 			m.recomputeVisible()
 			return nil
-		case tea.KeyBackspace:
+		case "backspace":
 			if len(m.filterQuery) > 0 {
-				m.filterQuery = m.filterQuery[:len(m.filterQuery)-1]
+				// Backspace deletes the rune left of the caret (rune-safe).
+				runes := []rune(m.filterQuery)
+				if m.filterCursor > 0 {
+					runes = append(runes[:m.filterCursor-1], runes[m.filterCursor:]...)
+					m.filterCursor--
+				} else {
+					runes = runes[:len(runes)-1]
+				}
+				m.filterQuery = string(runes)
 				m.recomputeVisible()
 			}
 			return nil
-		case tea.KeyRunes:
-			m.filterQuery += string(msg.Runes)
+		case "left", "ctrl+b":
+			if m.filterCursor > 0 {
+				m.filterCursor--
+			}
+			return nil
+		case "right", "ctrl+f":
+			if m.filterCursor < len([]rune(m.filterQuery)) {
+				m.filterCursor++
+			}
+			return nil
+		case "home", "ctrl+a":
+			m.filterCursor = 0
+			return nil
+		case "end", "ctrl+e":
+			m.filterCursor = len([]rune(m.filterQuery))
+			return nil
+		case "ctrl+u":
+			// Clear everything left of the caret (readline kill-line).
+			runes := []rune(m.filterQuery)
+			m.filterQuery = string(runes[m.filterCursor:])
+			m.filterCursor = 0
 			m.recomputeVisible()
 			return nil
+		case "ctrl+w":
+			// Delete the word left of the caret (readline kill-word).
+			runes := []rune(m.filterQuery)
+			i := m.filterCursor
+			for i > 0 && runes[i-1] == ' ' {
+				i--
+			}
+			for i > 0 && runes[i-1] != ' ' {
+				i--
+			}
+			runes = append(runes[:i], runes[m.filterCursor:]...)
+			m.filterCursor = i
+			m.filterQuery = string(runes)
+			m.recomputeVisible()
+			return nil
+		default:
+			if msg.Type == tea.KeyRunes || msg.Type == tea.KeySpace {
+				runes := []rune(m.filterQuery)
+				insert := string(msg.Runes)
+				if msg.Type == tea.KeySpace {
+					insert = " "
+				}
+				// Insert at the caret, rune-safe.
+				out := append([]rune{}, runes[:m.filterCursor]...)
+				out = append(out, []rune(insert)...)
+				out = append(out, runes[m.filterCursor:]...)
+				m.filterQuery = string(out)
+				m.filterCursor += len([]rune(insert))
+				m.recomputeVisible()
+				return nil
+			}
 		}
 		return nil
 	}

@@ -89,6 +89,15 @@ pulse, verdict gauge fill, progress-segment comet, module mini-meters, toast
 ease-out — never ambient decoration. Fades blend toward `ColorVoid`, never
 toward black (`theme.BlendColor`).
 
+Additional state-driven effects (Deck 2.6):
+
+| Effect | Spec | Mechanism |
+|---|---|---|
+| Stagger reveal wave | rows light up `i` frames apart, 10-frame (~170ms) decay wash, capped at 12 rows | `rowBirth` frame stamps; background overlay only — geometry and mouse hit-testing unchanged |
+| Verdict count-up | finished-screen counters ease 0→final over ~600ms, `easeOutCubic` | `finishReveal` drives *displayed numbers only*; the verdict branch always reads final counts (truthfulness contract) |
+| ETA estimate | `ETA ≈ mm:ss (N discovered)` in the telemetry HUD | computed from walker-discovered files ÷ rolling velocity; an estimate over discovered work, never a claimed total |
+| Filter editor | block caret at the real cursor, live `[m/n match]` counter | full readline editing: arrows, `Ctrl+A/E/B/F`, `Ctrl+U` kill-line, `Ctrl+W` kill-word |
+
 HTML motion: staggered card entrances, draw-on donut/killchain, animated
 packet dots on the topology canvas, topology depth-of-field (primary actors
 crisp, distant satellites recede), count-up numerals. Table re-renders
@@ -128,6 +137,10 @@ and only a fully finished clean scan may say "SYSTEM BASELINE SECURE".
   `s` sort · `x` expand/collapse the selected row's evidence inline ·
   `p/y/c` yank (OSC 52 fallback) · `?` palette (real text input with a
   blinking cursor and a scroll window) · `q` quit.
+- Filter editor (inside `/`): arrows or `Ctrl+B`/`Ctrl+F` move the caret,
+  `Ctrl+A`/`Ctrl+E` or `Home`/`End` jump to the ends, `Ctrl+U` kills the
+  line left of the caret, `Ctrl+W` kills the previous word, `Esc` clears
+  the query. The footer shows the caret position and a live match count.
 - HTML: `/` search, `e` export CSV, `t` theme toggle, scrollspy mini-nav,
   focus-trapped drawer, sticky table head under the glass navbar.
 - Plain output: OSC 8 clickable `file://` paths when stdout is a TTY.

@@ -210,6 +210,11 @@ type Progress struct {
 	Elapsed       time.Duration `json:"elapsed"`
 	ActiveModules []string      `json:"active_modules"`
 	ActivePaths   []string      `json:"active_paths,omitempty"`
+	// DiscoveredFiles is the number of regular files the filesystem walker
+	// has found so far (queued or inspected). It is always >= CurrentFiles
+	// while the walk is feeding and lets surfaces state an honest ETA —
+	// an estimate against discovered work, never a claimed total.
+	DiscoveredFiles int64 `json:"discovered_files,omitempty"`
 }
 
 func (e Progress) Type() EventType      { return TypeProgress }

@@ -809,6 +809,7 @@ func (s *Scanner) Run(ctx context.Context) (runErr error) {
 
 	// 2. Coverage Tracking Counters
 	var filesScanned atomic.Int64
+	var filesDiscovered atomic.Int64
 	var skippedOversize atomic.Int64
 	var skippedPermission atomic.Int64
 	var skippedVanished atomic.Int64
@@ -960,12 +961,13 @@ func (s *Scanner) Run(ctx context.Context) (runErr error) {
 							elapsed := time.Since(startTime)
 							rate := float64(count) / elapsed.Seconds()
 							s.bus.PublishContext(ctx, events.Progress{
-								Time:          time.Now(),
-								CurrentFiles:  count,
-								FilesPerSec:   rate,
-								Elapsed:       elapsed,
-								ActiveModules: []string{"filesystem"},
-								ActivePaths:   tracker.getActivePaths(),
+								Time:            time.Now(),
+								CurrentFiles:    count,
+								DiscoveredFiles: filesDiscovered.Load(),
+								FilesPerSec:     rate,
+								Elapsed:         elapsed,
+								ActiveModules:   []string{"filesystem"},
+								ActivePaths:     tracker.getActivePaths(),
 							})
 						}
 					}
@@ -1004,12 +1006,13 @@ func (s *Scanner) Run(ctx context.Context) (runErr error) {
 					elapsed := time.Since(startTime)
 					rate := float64(count) / elapsed.Seconds()
 					s.bus.PublishContext(ctx, events.Progress{
-						Time:          time.Now(),
-						CurrentFiles:  count,
-						FilesPerSec:   rate,
-						Elapsed:       elapsed,
-						ActiveModules: []string{"filesystem"},
-						ActivePaths:   tracker.getActivePaths(),
+						Time:            time.Now(),
+						CurrentFiles:    count,
+						DiscoveredFiles: filesDiscovered.Load(),
+						FilesPerSec:     rate,
+						Elapsed:         elapsed,
+						ActiveModules:   []string{"filesystem"},
+						ActivePaths:     tracker.getActivePaths(),
 					})
 				case <-ticker.C:
 					stuckSlots := tracker.checkTimeouts(fileTimeout)
@@ -1141,6 +1144,7 @@ func (s *Scanner) Run(ctx context.Context) (runErr error) {
 
 				// Only regular files enter the scan pipeline
 				if d.Type().IsRegular() {
+					filesDiscovered.Add(1)
 					select {
 					case <-ctx.Done():
 						return ctx.Err()

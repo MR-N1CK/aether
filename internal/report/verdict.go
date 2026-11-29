@@ -75,13 +75,50 @@ func ClassifyContextProfile(path string, isExec bool, pkgOwned bool) string {
 // isCryptographicMatch reports whether the finding's evidence is a hash IOC
 // match — cryptographic certainty that no path context can soften.
 func isCryptographicMatch(f *Finding) bool {
-	if v, ok := f.Metadata["is_ioc_match"].(bool); ok && v {
-		return true
-	}
 	if v, ok := f.Metadata["hash_match"].(bool); ok && v {
 		return true
 	}
-	return strings.Contains(strings.ToLower(f.RuleName), "ioc") || strings.Contains(strings.ToLower(f.RuleName), "hash")
+	return strings.HasPrefix(f.RuleName, "IOC_Hash_")
+}
+
+// PackageIntegrityStatus distinguishes ownership from an observed digest check.
+// A missing digest is not proof that installed content is authentic.
+func PackageIntegrityStatus(f *Finding, db pkgdb.PackageDB) string {
+	if f == nil || db == nil {
+		return "unowned"
+	}
+	path := f.Path
+	if path == "" && len(f.Paths) > 0 {
+		path = f.Paths[0]
+	}
+	if _, owned := db.Owner(path); !owned {
+		return "unowned"
+	}
+	sha256Hash := f.Hashes["SHA256"]
+	if sha256Hash == "" && f.EvidenceRecord != nil {
+		sha256Hash = f.EvidenceRecord.SHA256
+	}
+	verified := false
+	for _, check := range []struct {
+		hash   string
+		verify func(string, string) (bool, string, bool)
+	}{
+		{sha256Hash, db.VerifyDigestSHA256},
+		{f.Hashes["MD5"], db.VerifyDigest},
+	} {
+		if check.hash == "" {
+			continue
+		}
+		match, _, available := check.verify(path, check.hash)
+		if available && !match {
+			return "modified_package"
+		}
+		verified = verified || available
+	}
+	if verified {
+		return "verified_package"
+	}
+	return "owned_unverified"
 }
 
 // EvaluateEvidenceStrength categorizes the intrinsic weight of detection evidence.
@@ -122,19 +159,22 @@ func DetermineVerdict(f *Finding, pkgDB pkgdb.PackageDB, isExec bool, isDoc bool
 
 	packageStatus := "unowned"
 	if pkgOwned {
-		packageStatus = "verified_package"
+		packageStatus = PackageIntegrityStatus(f, pkgDB)
 	}
 
 	// Classify context profile
 	contextProfile := "standard"
-	if isDoc {
+	if isDoc && !isExec {
 		contextProfile = "doc_metadata"
-	} else if isTestFixture {
+	} else if isTestFixture && !isExec {
 		contextProfile = "package_test"
 	} else if f.EvidenceRecord != nil && f.EvidenceRecord.ContextProfile != "" && f.EvidenceRecord.ContextProfile != "standard" {
 		contextProfile = f.EvidenceRecord.ContextProfile
 	} else {
 		contextProfile = ClassifyContextProfile(path, isExec, pkgOwned)
+	}
+	if isExec && contextProfile == "doc_metadata" {
+		contextProfile = "standard"
 	}
 
 	// Check if this is a permission-denied / incomplete observation
@@ -178,6 +218,20 @@ func DetermineVerdict(f *Finding, pkgDB pkgdb.PackageDB, isExec bool, isDoc bool
 		f.Confidence = ConfidenceLow
 		rationale = "Insufficient visibility due to permission constraints (requires elevated root / CAP_DAC_OVERRIDE)."
 
+	case isCryptographicMatch(f):
+		verdict = VerdictMalicious
+		f.Severity = SeverityAlert
+		f.Confidence = ConfidenceHigh
+		f.EvidenceStrength = StrengthDirect
+		f.EvidenceRecord.EvidenceStrength = StrengthDirect
+		rationale = "Exact malicious hash IOC match; filename and package context cannot suppress this evidence."
+
+	case evidenceStrength == StrengthCorroborated:
+		verdict = VerdictMalicious
+		f.Severity = SeverityAlert
+		f.Confidence = ConfidenceHigh
+		rationale = "Suspicious behavior confirmed by independent operational corroboration (" + strings.Join(corroboration, ", ") + ")."
+
 	case f.Metadata != nil && f.Metadata["pentest_tool_path"] == true:
 		verdict = VerdictSafe
 		f.Severity = SeverityInfo
@@ -191,16 +245,29 @@ func DetermineVerdict(f *Finding, pkgDB pkgdb.PackageDB, isExec bool, isDoc bool
 		rationale = "Local loopback listener for inter-process communication."
 
 	case contextProfile == "doc_metadata":
-		verdict = VerdictSafe
-		f.Severity = SeverityNotice
-		f.Confidence = ConfidenceLow
-		rationale = "Inert documentation or package wheel metadata; not an executable payload."
+		if evidenceStrength == StrengthDirect && packageStatus != "verified_package" {
+			verdict = VerdictSuspicious
+			f.Severity = SeverityWarning
+			f.Confidence = ConfidenceMedium
+			rationale = "Direct content signature in a documentation-named file; the filename alone does not establish safety."
+		} else {
+			verdict = VerdictSafe
+			f.Severity = SeverityNotice
+			f.Confidence = ConfidenceLow
+			rationale = "Documentation example in non-executable metadata; direct examples require a matching package digest."
+		}
 
 	case contextProfile == "historical_artifact":
 		verdict = VerdictUnknown
 		f.Severity = SeverityNotice
 		f.Confidence = ConfidenceLow
 		rationale = "Passive history or log record (non-executable); the matched pattern reflects previously recorded commands or logged activity rather than an active payload. Manually review the recorded command if the context is suspicious."
+
+	case contextProfile == "package_test" && evidenceStrength == StrengthDirect && packageStatus != "verified_package":
+		verdict = VerdictSuspicious
+		f.Severity = SeverityWarning
+		f.Confidence = ConfidenceMedium
+		rationale = "Direct content signature in an unverified test asset; package ownership and test naming alone do not establish safety."
 
 	case contextProfile == "package_test":
 		ruleLower := strings.ToLower(f.RuleName)
@@ -226,7 +293,7 @@ func DetermineVerdict(f *Finding, pkgDB pkgdb.PackageDB, isExec bool, isDoc bool
 			}
 		}
 
-	case contextProfile == "build_tree":
+	case contextProfile == "build_tree" && evidenceStrength != StrengthDirect:
 		verdict = VerdictSafe
 		f.Severity = SeverityNotice
 		f.Confidence = ConfidenceLow
@@ -251,7 +318,7 @@ func DetermineVerdict(f *Finding, pkgDB pkgdb.PackageDB, isExec bool, isDoc bool
 		}
 
 	case contextProfile == "vendor_app_tree" &&
-		(evidenceStrength == StrengthDirect || evidenceStrength == StrengthCorroborated) &&
+		evidenceStrength == StrengthDirect &&
 		!isCryptographicMatch(f):
 		// String-level signatures (script one-liners, YARA strings) inside
 		// third-party application trees are demoted pending corroboration:
@@ -268,7 +335,6 @@ func DetermineVerdict(f *Finding, pkgDB pkgdb.PackageDB, isExec bool, isDoc bool
 			verdict = VerdictMalicious
 			f.Severity = SeverityAlert
 			f.Confidence = ConfidenceHigh
-			f.EvidenceRecord.PackageStatus = "modified_package"
 			rationale = "Direct high-confidence malware signature detected on package-owned binary (possible trojan or compromise)."
 		} else {
 			// Direct strong malware signature on unowned file
@@ -277,12 +343,6 @@ func DetermineVerdict(f *Finding, pkgDB pkgdb.PackageDB, isExec bool, isDoc bool
 			f.Confidence = ConfidenceHigh
 			rationale = "Direct unambiguous malware signature or cryptographic IOC match on unowned artifact."
 		}
-
-	case evidenceStrength == StrengthCorroborated:
-		verdict = VerdictMalicious
-		f.Severity = SeverityAlert
-		f.Confidence = ConfidenceHigh
-		rationale = "Suspicious behavior confirmed by independent operational corroboration (" + strings.Join(corroboration, ", ") + ")."
 
 	case evidenceStrength == StrengthContextual:
 		ruleLower := strings.ToLower(f.RuleName)

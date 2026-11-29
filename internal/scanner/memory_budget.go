@@ -24,6 +24,8 @@ type MemoryBudget struct {
 	waitChan  chan struct{}
 }
 
+var ErrMemoryBudgetUnavailable = fmt.Errorf("inspection buffer memory budget unavailable")
+
 // NewMemoryBudget initializes a thread-safe buffer manager with a global memory limit.
 func NewMemoryBudget(maxBytes int64) *MemoryBudget {
 	if maxBytes <= 0 {
@@ -33,7 +35,7 @@ func NewMemoryBudget(maxBytes int64) *MemoryBudget {
 	mb := &MemoryBudget{
 		maxBytes: maxBytes,
 		pools:    make(map[int64]*sync.Pool),
-		waitChan: make(chan struct{}, 1),
+		waitChan: make(chan struct{}),
 	}
 
 	for _, sc := range sizeClasses {
@@ -72,6 +74,9 @@ func (mb *MemoryBudget) Acquire(ctx context.Context, fileSize int64) ([]byte, in
 	}
 
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, 0, err
+		}
 		mb.mu.Lock()
 		if mb.usedBytes+capSize <= mb.maxBytes {
 			mb.usedBytes += capSize
@@ -89,15 +94,44 @@ func (mb *MemoryBudget) Acquire(ctx context.Context, fileSize int64) ([]byte, in
 		}
 
 		// Budget exceeded: wait on channel or context cancellation
+		changed := mb.waitChan
 		mb.mu.Unlock()
 
 		select {
 		case <-ctx.Done():
 			return nil, 0, ctx.Err()
-		case <-mb.waitChan:
+		case <-changed:
 			// Woken up by a release; retry acquisition loop
 		}
 	}
+}
+
+// TryAcquire reserves a nested inspection buffer without waiting. Callers that
+// already hold a charged buffer use this to avoid exhausting every worker while
+// each waits for memory that only those same workers can release.
+func (mb *MemoryBudget) TryAcquire(ctx context.Context, fileSize int64) ([]byte, int64, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	if fileSize < 0 {
+		return nil, 0, fmt.Errorf("invalid negative file size: %d", fileSize)
+	}
+	capSize := mb.SizeClassFor(fileSize)
+	if capSize > mb.maxBytes {
+		return nil, 0, fmt.Errorf("requested buffer size %d exceeds total memory budget %d", capSize, mb.maxBytes)
+	}
+	mb.mu.Lock()
+	if mb.usedBytes+capSize > mb.maxBytes {
+		mb.mu.Unlock()
+		return nil, 0, ErrMemoryBudgetUnavailable
+	}
+	mb.usedBytes += capSize
+	mb.mu.Unlock()
+	if pool, exists := mb.pools[capSize]; exists {
+		pBuf := pool.Get().(*[]byte)
+		return (*pBuf)[:fileSize], capSize, nil
+	}
+	return make([]byte, fileSize, capSize), capSize, nil
 }
 
 // Release returns the buffer to the pool and restores capacity to the global budget.
@@ -118,13 +152,9 @@ func (mb *MemoryBudget) Release(buf []byte, capSize int64) {
 	if mb.usedBytes < 0 {
 		mb.usedBytes = 0
 	}
+	close(mb.waitChan)
+	mb.waitChan = make(chan struct{})
 	mb.mu.Unlock()
-
-	// Notify waiting workers non-blockingly
-	select {
-	case mb.waitChan <- struct{}{}:
-	default:
-	}
 }
 
 // Used returns current memory in flight.

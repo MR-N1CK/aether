@@ -408,11 +408,12 @@ rule Linux_Backdoor_SSH_AuthorizedKeys_Command {
 rule Linux_Malware_Botnet_Framework_Strings {
     meta:
         description = "Detects offensive framework artifacts: msfvenom Linux payloads, meterpreter sessions, and handler setup scripts"
-        severity = "alert"
-        score = 90
+        severity = "warning"
+        score = 60
         author = "Aether Security Team"
         mitre = "T1071"
-        confidence = "high"
+        confidence = "medium"
+        evidence_strength = "contextual"
     strings:
         $msfvenom_linux = "msfvenom -p linux/"
         $meterpreter_prompt = "meterpreter > " nocase

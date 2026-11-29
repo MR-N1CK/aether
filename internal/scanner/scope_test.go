@@ -121,6 +121,9 @@ func TestScanner_PathWithModulesOptIn(t *testing.T) {
 func TestScanner_QuickRunsAllModules(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.Scan.Quick = true
+	// Exercise quick-mode module selection without sweeping the developer's
+	// /tmp, home, and /etc trees. ExplicitPaths stays false intentionally.
+	cfg.Scan.Paths = []string{t.TempDir()}
 	cfg.Scan.Threads = 2
 
 	bus := events.NewEventBus()
@@ -166,6 +169,7 @@ func TestScanner_QuickRunsAllModules(t *testing.T) {
 func TestScanner_ModuleFindingsCount_MatchesEmittedFindings(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.Scan.Quick = true
+	cfg.Scan.Paths = []string{t.TempDir()}
 	cfg.Scan.Threads = 2
 
 	bus := events.NewEventBus()

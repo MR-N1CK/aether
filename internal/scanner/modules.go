@@ -87,13 +87,13 @@ func (s *Scanner) runModules(ctx context.Context, moduleRep *busReporter, isOffl
 					Status:         status,
 				}
 				*modulesFinishedList = append(*modulesFinishedList, mf)
-				s.bus.Publish(mf)
+				s.bus.PublishContext(ctx, mf)
 				continue
 			}
 
 			modStart := time.Now()
 			s.logger.Debug("running hunting module", slog.String("module", mod.Name()))
-			s.bus.Publish(events.ModuleStarted{
+			s.bus.PublishContext(ctx, events.ModuleStarted{
 				Time:        modStart,
 				ModuleName:  mod.Name(),
 				Description: mod.Description(),
@@ -142,7 +142,7 @@ func (s *Scanner) runModules(ctx context.Context, moduleRep *busReporter, isOffl
 				Status:         status,
 			}
 			*modulesFinishedList = append(*modulesFinishedList, mf)
-			s.bus.Publish(mf)
+			s.bus.PublishContext(ctx, mf)
 		}
 	}
 	return nil

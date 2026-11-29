@@ -12,6 +12,7 @@ type MockPackageDB struct {
 	available  bool
 	statusNote string
 	ownerMap   map[string]string
+	digests    map[string]string
 }
 
 // NewMockPackageDB creates a new in-memory MockPackageDB.
@@ -20,6 +21,7 @@ func NewMockPackageDB() *MockPackageDB {
 		available:  true,
 		statusNote: "Hermetic In-Memory Benchmark PackageDB",
 		ownerMap:   make(map[string]string),
+		digests:    make(map[string]string),
 	}
 }
 
@@ -79,7 +81,10 @@ func (m *MockPackageDB) VerifyDigest(path string, actualMD5 string) (bool, strin
 }
 
 func (m *MockPackageDB) VerifyDigestSHA256(path string, actualSHA256 string) (bool, string, bool) {
-	return true, "", false
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	expected, ok := m.digests[filepath.ToSlash(filepath.Clean(path))]
+	return ok && expected == actualSHA256, expected, ok
 }
 
 // SetAvailable configures whether the mock database reports as available.
@@ -123,6 +128,9 @@ func CreateMockPackageDBForEnvironment(c BenchmarkCorpusCase, distro DistroProfi
 	db.statusNote = string(distro) + " Package Database Simulation"
 	if c.IsPackageOwned && c.PackageName != "" {
 		db.SetOwner(c.TargetPath, c.PackageName)
+		if c.PackageSHA256 != "" {
+			db.digests[filepath.ToSlash(filepath.Clean(c.TargetPath))] = c.PackageSHA256
+		}
 	}
 	return db
 }

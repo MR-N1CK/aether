@@ -36,6 +36,26 @@
         "detection_coverage_index"
       ],
       "properties": {
+        "precision_defined": { "type": "boolean" },
+        "recall_defined": { "type": "boolean" },
+        "false_positive_rate_defined": { "type": "boolean" },
+        "suspicious_triage_defined": { "type": "boolean" },
+        "abstention_defined": { "type": "boolean" },
+        "rule_accuracy": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "rule_name": { "type": "string" },
+              "benign_hits": { "type": "integer", "minimum": 0 },
+              "malicious_hits": { "type": "integer", "minimum": 0 },
+              "false_positives": { "type": "integer", "minimum": 0 },
+              "over_escalations": { "type": "integer", "minimum": 0 },
+              "fp_rate_percent": { "type": "number", "minimum": 0, "maximum": 100 }
+            },
+            "additionalProperties": false
+          }
+        },
         "total_cases": { "type": "integer", "minimum": 0 },
         "true_positives": { "type": "integer", "minimum": 0 },
         "true_negatives": { "type": "integer", "minimum": 0 },
@@ -74,6 +94,7 @@
           "actual_rules": { "type": "array", "items": { "type": "string" } },
           "actual_corroboration": { "type": "array", "items": { "type": "string" } },
           "actual_rationale": { "type": "string" },
+          "failure_classification": { "type": "string" },
           "failure_reason": { "type": "string" },
           "duration_ms": { "type": "integer", "minimum": 0 }
         },

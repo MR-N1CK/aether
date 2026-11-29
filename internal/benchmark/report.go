@@ -42,24 +42,27 @@ func (e *ReportExporter) ExportJSON(rep BenchmarkReport, filePath string) error 
 func (e *ReportExporter) GenerateMarkdownSummary(rep BenchmarkReport) string {
 	var sb strings.Builder
 	m := rep.Metrics
+	if m.TotalCases == 0 {
+		return "# Aether Detection Validation Report\n\nNo cases evaluated. Detection metrics and quality gates were not measured.\n"
+	}
 
 	sb.WriteString("# Aether Detection Accuracy & Validation Benchmark Report\n\n")
 	sb.WriteString(fmt.Sprintf("**Date**: %s | **Aether Engine Version**: %s | **Benchmark Duration**: %dms\n\n", rep.Timestamp, rep.Version, rep.DurationMs))
 
 	sb.WriteString("## 1. Executive Validation Summary\n\n")
-	sb.WriteString(fmt.Sprintf("> *Aether was evaluated against %d total validation scenarios, achieving a measured **Precision of %.2f%%**, **Recall of %.2f%%**, **False-Positive Rate of %.2f%%**, and **Detection Coverage Index of %.2f%%** across cataloged threat classes.*\n\n",
-		m.TotalCases, m.Precision*100, m.Recall*100, m.FalsePositiveRate*100, m.DetectionCoverageIndex))
+	sb.WriteString(fmt.Sprintf("> *Aether was evaluated against %d total validation scenarios, with **Precision %s**, **Recall %s**, **False-Positive Rate %s**, and **Detection Coverage Index of %.2f%%** across cataloged threat classes.*\n\n",
+		m.TotalCases, percentageText(m.Precision*100, m.PrecisionDefined), percentageText(m.Recall*100, m.RecallDefined), percentageText(m.FalsePositiveRate*100, m.FalsePositiveRateDefined), m.DetectionCoverageIndex))
 
 	sb.WriteString("### Metric Scorecard\n\n")
 	sb.WriteString("| Metric | Value | Target / Quality Gate | Status |\n")
 	sb.WriteString("| :--- | :---: | :---: | :---: |\n")
-	sb.WriteString(fmt.Sprintf("| **Precision** | `%.2f%%` | $\\ge 90.0\\%%$ | %s |\n", m.Precision*100, statusBadge(m.Precision >= 0.90)))
-	sb.WriteString(fmt.Sprintf("| **Recall (Threat Detection)** | `%.2f%%` | $\\ge 95.0\\%%$ (Category B) | %s |\n", m.Recall*100, statusBadge(m.Recall >= 0.95)))
-	sb.WriteString(fmt.Sprintf("| **False-Positive Rate (FPR)** | `%.2f%%` | $0.0\\%%$ (Category A Zero-FP) | %s |\n", m.FalsePositiveRate*100, statusBadge(m.FalsePositiveRate == 0.0)))
+	sb.WriteString(fmt.Sprintf("| **Precision** | `%s` | $\\ge 90.0\\%%$ | %s |\n", percentageText(m.Precision*100, m.PrecisionDefined), measuredStatus(m.PrecisionDefined, m.Precision >= 0.90)))
+	sb.WriteString(fmt.Sprintf("| **Recall (Threat Detection)** | `%s` | $\\ge 95.0\\%%$ (Category B) | %s |\n", percentageText(m.Recall*100, m.RecallDefined), measuredStatus(m.RecallDefined, m.Recall >= 0.95)))
+	sb.WriteString(fmt.Sprintf("| **False-Positive Rate (FPR)** | `%s` | $0.0\\%%$ (Category A Zero-FP) | %s |\n", percentageText(m.FalsePositiveRate*100, m.FalsePositiveRateDefined), measuredStatus(m.FalsePositiveRateDefined, m.FalsePositiveRate == 0.0)))
 	sb.WriteString(fmt.Sprintf("| **F1-Score** | `%.4f` | $\\ge 0.9200$ | %s |\n", m.F1Score, statusBadge(m.F1Score >= 0.92)))
 	sb.WriteString(fmt.Sprintf("| **Detection Coverage Index (DCI)** | `%.2f%%` | $100.0\\%%$ catalog coverage | %s |\n", m.DetectionCoverageIndex, statusBadge(m.DetectionCoverageIndex >= 100.0)))
-	sb.WriteString(fmt.Sprintf("| **Suspicious Triage Accuracy** | `%.2f%%` | $\\ge 90.0\\%%$ triage accuracy | %s |\n", m.SuspiciousTriageAccuracy, statusBadge(m.SuspiciousTriageAccuracy >= 90.0)))
-	sb.WriteString(fmt.Sprintf("| **Abstention Accuracy** | `%.2f%%` | $100.0\\%%$ (`UNKNOWN != SAFE`) | %s |\n\n", m.AbstentionAccuracy, statusBadge(m.AbstentionAccuracy == 100.0)))
+	sb.WriteString(fmt.Sprintf("| **Suspicious Triage Accuracy** | `%s` | $\\ge 90.0\\%%$ triage accuracy | %s |\n", percentageText(m.SuspiciousTriageAccuracy, m.SuspiciousTriageDefined), measuredStatus(m.SuspiciousTriageDefined, m.SuspiciousTriageAccuracy >= 90.0)))
+	sb.WriteString(fmt.Sprintf("| **Abstention Accuracy** | `%s` | $100.0\\%%$ (`UNKNOWN != SAFE`) | %s |\n\n", percentageText(m.AbstentionAccuracy, m.AbstentionDefined), measuredStatus(m.AbstentionDefined, m.AbstentionAccuracy == 100.0)))
 
 	sb.WriteString("### Confusion Matrix Tallies\n\n")
 	sb.WriteString("| Classification | Count | Description |\n")
@@ -79,7 +82,7 @@ func (e *ReportExporter) GenerateMarkdownSummary(rep BenchmarkReport) string {
 
 	sb.WriteString(fmt.Sprintf("## 2. Failed Cases & Gap Analysis (%d total)\n\n", len(failures)))
 	if len(failures) == 0 {
-		sb.WriteString("✅ **100% of benchmark evaluation assertions passed. Zero detection gaps or false alarms detected.**\n\n")
+		sb.WriteString("✅ **All assertions in this evaluated corpus passed. This does not establish real-world detection accuracy.**\n\n")
 	} else {
 		sb.WriteString("| Case ID | Failure Classification | Normalized Target Path | Actual Verdict | Failure Details |\n")
 		sb.WriteString("| :--- | :--- | :--- | :---: | :--- |\n")
@@ -113,4 +116,18 @@ func statusBadge(pass bool) string {
 		return "✅ PASS"
 	}
 	return "❌ FAIL"
+}
+
+func percentageText(value float64, defined bool) string {
+	if !defined {
+		return "not measured"
+	}
+	return fmt.Sprintf("%.2f%%", value)
+}
+
+func measuredStatus(defined, pass bool) string {
+	if !defined {
+		return "NOT MEASURED"
+	}
+	return statusBadge(pass)
 }

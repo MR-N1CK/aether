@@ -1,6 +1,8 @@
 package events_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -137,6 +139,98 @@ func TestEphemeralEventsCanDropWithoutBlocking(t *testing.T) {
 	}
 }
 
+func TestCriticalQueueIsBoundedAndCloseReportsLoss(t *testing.T) {
+	bus := events.NewEventBus()
+	sub := bus.Subscribe()
+	defer bus.Close()
+	finished := make(chan error, 1)
+	go func() {
+		for i := 0; i < 4096; i++ {
+			if err := bus.Publish(events.ModuleStarted{ModuleName: fmt.Sprint(i)}); err != nil {
+				finished <- err
+				return
+			}
+		}
+		finished <- nil
+	}()
+	select {
+	case err := <-finished:
+		if err == nil {
+			t.Fatal("critical publishers should apply backpressure when the bounded queue fills")
+		}
+	case <-time.After(100 * time.Millisecond):
+		// The unread subscription keeps the bounded publisher blocked.
+	}
+	sub.Close()
+	select {
+	case err := <-finished:
+		if err == nil {
+			t.Fatal("closing a blocked subscription must report delivery failure")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("closing subscription did not unblock publisher")
+	}
+	if got := sub.DroppedCritical(); got == 0 {
+		t.Fatal("closing a lagging subscriber must expose undelivered critical events")
+	}
+}
+
+func TestCriticalPublishHonorsCancellationAndGracefulShutdownDrains(t *testing.T) {
+	bus := events.NewEventBus()
+	sub := bus.Subscribe()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := bus.PublishContext(ctx, events.ModuleStarted{ModuleName: "cancelled"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled publish returned %v", err)
+	}
+	sub.Close()
+	bus.Close()
+
+	bus = events.NewEventBus()
+	sub = bus.Subscribe()
+	var received atomic.Int64
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range sub.Events() {
+			received.Add(1)
+		}
+	}()
+	for i := 0; i < 5000; i++ {
+		if err := bus.Publish(events.ModuleStarted{ModuleName: fmt.Sprint(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := bus.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if got := received.Load(); got != 5000 {
+		t.Fatalf("shutdown delivered %d/5000 critical events", got)
+	}
+}
+
+func TestShutdownDeadlineReportsUndeliveredCriticalEvents(t *testing.T) {
+	bus := events.NewEventBus()
+	sub := bus.Subscribe()
+	defer sub.Close()
+	for i := 0; i < 1200; i++ {
+		if err := bus.Publish(events.ModuleStarted{ModuleName: "blocked"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	defer cancel()
+	if err := bus.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("shutdown error = %v", err)
+	}
+	if sub.DroppedCritical() == 0 {
+		t.Fatal("aborted critical delivery was not counted")
+	}
+}
+
 func TestComputeVerdict(t *testing.T) {
 	if v, _ := events.ComputeVerdict(nil, 0, 0, 0, 0); v != events.VerdictClean {
 		t.Errorf("expected CLEAN, got %s", v)
@@ -216,8 +310,8 @@ func TestCoverageStats_DenominatorAndPercentage(t *testing.T) {
 	}
 
 	emptyCov := events.CoverageStats{}
-	if pct := emptyCov.CoveragePercentage(); pct != 100.0 {
-		t.Fatalf("expected 100.0%% for zero-file empty coverage, got %.2f%%", pct)
+	if pct := emptyCov.CoveragePercentage(); pct != 0.0 {
+		t.Fatalf("expected 0.0%% for zero-file empty coverage, got %.2f%%", pct)
 	}
 }
 

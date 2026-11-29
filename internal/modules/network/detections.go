@@ -356,7 +356,7 @@ func EvaluateNetworkDetections(
 		f.Metadata["score"] = 10
 		if f.EvidenceRecord != nil {
 			f.EvidenceRecord.EvidenceStrength = report.StrengthContextual
-			f.EvidenceRecord.PackageStatus = "verified_package"
+			f.EvidenceRecord.PackageStatus = "unknown"
 		}
 		findings = append(findings, f)
 	}

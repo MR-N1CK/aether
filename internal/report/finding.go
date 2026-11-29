@@ -23,6 +23,23 @@ func (s Severity) String() string {
 	return string(s)
 }
 
+// SeverityRank orders severity by urgency, never by the spelling of its label.
+// Unknown labels rank below INFO so they cannot accidentally authorize a bypass.
+func SeverityRank(s Severity) int {
+	switch s {
+	case SeverityCritical, SeverityAlert:
+		return 4
+	case SeverityHigh, SeverityWarning:
+		return 3
+	case SeverityMedium, SeverityNotice:
+		return 2
+	case SeverityLow, SeverityInfo:
+		return 1
+	default:
+		return 0
+	}
+}
+
 // Confidence represents the detection confidence of a finding.
 type Confidence string
 
@@ -111,7 +128,7 @@ type EvidenceRecord struct {
 	FileMode              uint32                `json:"file_mode,omitempty"`              // POSIX file permissions
 	OwnerUID              uint32                `json:"owner_uid,omitempty"`              // File owner UID
 	PackageName           string                `json:"package_name,omitempty"`           // Owning OS package (if any)
-	PackageStatus         string                `json:"package_status"`                   // "unowned" | "verified_package" | "modified_package" | "unknown"
+	PackageStatus         string                `json:"package_status"`                   // "unowned" | "owned_unverified" | "verified_package" | "modified_package" | "unknown"
 	ContextProfile        string                `json:"context_profile"`                  // "standard" | "doc_metadata" | "package_test" | "build_tree" | "container_namespace"
 	CorroboratingSignals  []string              `json:"corroborating_signals,omitempty"`  // Independent physical signals
 	CorroborationDetails  []CorroboratingSignal `json:"corroboration_details,omitempty"`  // Structured corroboration signals
@@ -171,6 +188,7 @@ type Finding struct {
 	MITRE               []MITREMapping         `json:"mitre,omitempty"`
 	Count               int                    `json:"count,omitempty"`
 	Paths               []string               `json:"paths,omitempty"`
+	Members             []Finding              `json:"members,omitempty"`
 	Hashes              map[string]string      `json:"hashes,omitempty"`
 	Metadata            map[string]interface{} `json:"metadata,omitempty"`
 	EvidenceRecord      *EvidenceRecord        `json:"evidence_record,omitempty"`

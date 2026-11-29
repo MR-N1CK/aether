@@ -427,7 +427,11 @@ func RunScaleBenchmark(ctx context.Context, cfg ScaleBenchmarkConfig) (*ScaleBen
 	}
 	bus.AttachReporter(rep)
 
-	pkgDB := pkgdb.New("")
+	// The generated hierarchy contains no installed-package artifacts. Avoid
+	// loading the host package database here: doing so would make the scale
+	// measurement depend on the runner's dpkg/rpm corpus and consume hundreds
+	// of megabytes before the synthetic scan begins.
+	var pkgDB pkgdb.PackageDB
 
 	var scanFin *events.ScanFinished
 	var mu sync.Mutex
@@ -458,9 +462,11 @@ func RunScaleBenchmark(ctx context.Context, cfg ScaleBenchmarkConfig) (*ScaleBen
 	totalDur := time.Since(start)
 
 	peakMem := tracker.Stop()
-	bus.Unsubscribe(scanSub)
-	bus.Close()
+	shutdownErr := bus.Shutdown(ctx)
 	<-doneCh
+	if scanErr == nil {
+		scanErr = shutdownErr
+	}
 
 	if scanErr != nil {
 		return nil, fmt.Errorf("scanner execution failed: %w", scanErr)

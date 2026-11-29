@@ -55,6 +55,9 @@ func TestConcurrentReporter(t *testing.T) {
 	}
 
 	wg.Wait()
+	if err := rep.Finalize(rep.Findings()); err != nil {
+		t.Fatalf("failed to finalize report: %v", err)
+	}
 
 	if err := rep.Close(); err != nil {
 		t.Fatalf("failed to close reporter: %v", err)

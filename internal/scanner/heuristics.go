@@ -493,7 +493,7 @@ var (
 	reSocatRevShell       = regexp.MustCompile(`(?i)socat\s+.*(?:exec|pty|system)\s*:\s*['"]?(?:(?:/(?:usr/)?bin/)?(?:ba)?sh|dash|zsh|ksh)|socat\s+(?:tcp(?:[46])?(?:-connect)?|openssl-connect):\S+.*(?:exec|pty|system)|socat\s+openssl-connect:\S+`)
 	reProcHiding          = regexp.MustCompile(`(?i)mount\s+(?:-t\s+tmpfs\s+(?:-o\s+\S+\s+)?(?:tmpfs\s+)?|--bind\s+\S+\s+|-o\s+bind\s+\S+\s+)['"]?/proc/(?:\$\{[a-zA-Z0-9_]+\}|\$[a-zA-Z0-9_]+|\d+)`)
 	reNetcatRevShell      = regexp.MustCompile(`(?i)(?:nc|ncat|netcat)(?:\.[a-z]+)?[ \t]+[^\n]*(?:-[a-z]*[ec][a-z]*|--(?:sh-)?exec)[ \t]+['"]?(?:(?:/(?:usr/)?bin/)?(?:ba)?sh|dash|zsh|ksh)|(?:mkfifo|mknod)[ \t]+[^\s;|]+[^\n]{0,120}(?:ba|da|z|k|a)?sh\b[^\n]{0,120}(?:nc|ncat|netcat)|(?:mkfifo|mknod)[ \t]+[^\s;|]+[^\n]{0,120}(?:nc|ncat|netcat)(?:\.[a-z]+)?[^\n]{0,120}(?:/(?:usr/)?bin/)?(?:ba|da|z|k|a)?sh\b|(?:nc|ncat|netcat)(?:\.[a-z]+)?[ \t]+\S+[ \t]+\d+[ \t]*\|[ \t]*(?:(?:/(?:usr/)?bin/)?(?:ba)?sh|dash|zsh|ksh)`)
-	reInlineScriptRev     = regexp.MustCompile(`(?i)(?:python[23]?|perl|php|ruby|lua|node(?:js)?)\s+-[a-zA-Z0-9]*[cer]\s+[\s\S]*(?:socket\.(?:socket|connect)|use\s+Socket|fsockopen|TCPSocket|pty\.spawn|child_process|inet/tcp)|(?:import\s+(?:ssl,\s*)?socket[\s\S]*socket\.socket[\s\S]*\.connect\s*\(\s*\([\s\S]*,\s*\S+\s*\)[\s\S]*(?:os\.dup2|subprocess|pty\.spawn|send\(b?['"]\+))|awk\s+.*inet/tcp`)
+	reInlineScriptRev     = regexp.MustCompile(`(?i)(?:python[23]?|perl|php|ruby|lua|node(?:js)?)\s+-[a-zA-Z0-9]*[cer]\s+[\s\S]*(?:socket\.(?:socket|connect)|use\s+Socket|fsockopen|TCPSocket|pty\.spawn|child_process|inet/tcp)|(?:import\s+(?:ssl,\s*)?socket[\s\S]*socket\.socket[\s\S]*\.connect\s*\(\s*\([\s\S]*,\s*\S+\s*\)[\s\S]*(?:os\.dup2|subprocess|pty\.spawn|send\(b?['"]\+))|awk\s+.*inet/tcp|(?:use\s+Socket[\s\S]{0,600}\bconnect\s*\([\s\S]{0,300}exec\s*\(\s*['"]?/(?:usr/)?bin/(?:ba)?sh)`)
 	reWebshellGeneric     = regexp.MustCompile(`(?i)(?:eval|assert|passthru|shell_exec|system|popen|proc_open|create_function|pcntl_exec)\s*\(\s*(?:(?:base64_decode|gzinflate|gzuncompress|gzdecode|str_rot13|hex2bin|pack)\s*\(\s*)*\$_(?:POST|GET|REQUEST|COOKIE|SERVER)\[|call_user_func(?:_array)?\s*\(\s*['"]?(?:eval|assert|passthru|shell_exec|system|popen|proc_open)['"]?\s*,\s*.*\$_(?:POST|GET|REQUEST|COOKIE|SERVER)|(?:\$[a-zA-Z0-9_]+\s*=\s*(?:(?:base64_decode|gzinflate|gzuncompress|gzdecode|str_rot13|hex2bin|stripslashes)\s*\(\s*)*\$_(?:POST|GET|REQUEST|COOKIE|SERVER)\[[\s\S]{0,150}(?:eval|assert|passthru|shell_exec|system|popen|proc_open)\s*\(\s*\$[a-zA-Z0-9_]+)`)
 	reWebshellTraits      = regexp.MustCompile(`(?i)\$password\s*=\s*['"][a-f0-9]{32}['"][\s\S]*(?:eval|system|passthru)|\$auth_pass\s*=[\s\S]*(?:eval|system|passthru)|(?:b374k|wso_version|c99shell|r57shell|weevely|alfa\s*team)[\s\S]*(?:eval|system|shell_exec|passthru)|\$_(?:POST|GET|REQUEST)\[['"](?:cmd|shell|exec|command|upload|action)['"]\][\s\S]{0,200}(?:move_uploaded_file|file_put_contents|fwrite)[\s\S]{0,200}(?:chmod|eval|system)`)
 	reDownloadAndExec     = regexp.MustCompile(`(?i)(?:(?:busybox\s+)?(?:curl|wget|fetch|aria2c)(?:\s+--?[a-zA-Z0-9_=-]+(?:\s+[^\s|;&]+)?)*\s+https?://[^\s|;&]+(?:\s+--?[a-zA-Z0-9_=-]+(?:\s+[^\s|;&]+)?)*)\s*\|\s*(?:sudo\s+)?(?:(?:/(?:usr/)?bin/)?(?:ba)?sh|dash|zsh|ksh|ash|python[23]?|perl)(?:\s+-[a-zA-Z0-9_=-]+|\s+--)*`)
@@ -960,7 +960,17 @@ func evaluateScriptChunk(cleaned string, data []byte, isDoc, isTest, isInTemp bo
 	return matches
 }
 
+var reFrameworkReferences = regexp.MustCompile(`(?i)meterpreter > |use exploit/multi/handler|windows/x64/meterpreter/reverse_tcp`)
+
 func evaluateScriptChunkRaw(cleaned string, data []byte, isDoc, isTest, isInTemp bool, cfg *config.Config) []*HeuristicMatch {
+	var matches []*HeuristicMatch
+	// Payload builders and framework documentation are dual-use. Keep the
+	// native counterpart consistent with the embedded contextual YARA rule.
+	if bytes.Contains(data, []byte("msfvenom -p linux/")) || reFrameworkReferences.Match(data) {
+		matches = append(matches, &HeuristicMatch{Name: "Linux_Malware_Botnet_Framework_Strings",
+			Reason: "Offensive framework reference; independent execution or persistence evidence is required",
+			Score:  60, Severity: report.SeverityWarning})
+	}
 
 	// If documentation metadata outside volatile temp directories, suppress non-critical text examples.
 	// Documentation files (.md/.rst/.txt, dist-info) are a live staging channel for droppers, webshells,
@@ -985,7 +995,7 @@ func evaluateScriptChunkRaw(cleaned string, data []byte, isDoc, isTest, isInTemp
 			((bytes.Contains(data, []byte("LD_")) || bytes.Contains(data, []byte("ld.so"))) && linkerHookMatch(data))
 
 		if !hasCriticalSignal {
-			return nil
+			return matches
 		}
 	}
 
@@ -994,11 +1004,9 @@ func evaluateScriptChunkRaw(cleaned string, data []byte, isDoc, isTest, isInTemp
 		hasRealThreat := ((bytes.Contains(data, []byte("/dev/tcp")) || bytes.Contains(data, []byte("/dev/udp"))) && reRevShellInteractive.Match(data)) ||
 			((bytes.Contains(data, []byte("Fernet")) || bytes.Contains(data, []byte("fernet")) || bytes.Contains(data, []byte("Cipher")) || bytes.Contains(data, []byte("cipher")) || bytes.Contains(data, []byte("AES")) || bytes.Contains(data, []byte("ChaCha20"))) && reRansomwareScript.Match(data))
 		if !hasRealThreat {
-			return nil
+			return matches
 		}
 	}
-
-	var matches []*HeuristicMatch
 
 	// 1. Process hiding via procfs mount manipulation
 	if bytes.Contains(data, []byte("/proc/")) && reProcHiding.Match(data) {

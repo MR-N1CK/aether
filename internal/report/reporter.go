@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"sync"
 )
@@ -19,6 +20,11 @@ type Reporter interface {
 	Summary() (total int, alerts int, warnings int, notices int, infos int)
 	// Close flushes any pending writes and closes open file handles.
 	Close() error
+}
+
+// Finalizer replaces streamed observations with the authoritative post-correlation result.
+type Finalizer interface {
+	Finalize(findings []Finding) error
 }
 
 // SortFindings sorts a slice of findings deterministically by (Path, LineNumber, RuleName).
@@ -41,10 +47,13 @@ type ConcurrentReporter struct {
 	jsonFile    *os.File
 	jsonEncoder *json.Encoder
 	writer      io.Writer
+	finalized   bool
+	finalErr    error
+	jsonPath    string
 }
 
 // NewConcurrentReporter initializes a thread-safe reporter. If jsonPath is provided,
-// findings will be streamed as newline-delimited JSON or formatted JSON upon completion.
+// canonical findings are written as newline-delimited JSON during finalization.
 func NewConcurrentReporter(jsonPath string) (*ConcurrentReporter, error) {
 	cr := &ConcurrentReporter{
 		findings: make([]Finding, 0),
@@ -55,30 +64,78 @@ func NewConcurrentReporter(jsonPath string) (*ConcurrentReporter, error) {
 			cr.writer = os.Stdout
 			cr.jsonEncoder = json.NewEncoder(os.Stdout)
 		} else {
-			// Enforce write flags for output report file only (scanned files remain read-only)
-			f, err := os.OpenFile(jsonPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
-			if err != nil {
-				return nil, fmt.Errorf("failed to open json output file: %w", err)
+			if info, err := os.Lstat(jsonPath); err == nil && !info.Mode().IsRegular() {
+				return nil, fmt.Errorf("JSON output must be a regular file: %s", jsonPath)
 			}
-			cr.jsonFile = f
-			cr.writer = f
-			cr.jsonEncoder = json.NewEncoder(f)
+			if info, err := os.Stat(filepath.Dir(jsonPath)); err != nil || !info.IsDir() {
+				return nil, fmt.Errorf("JSON output directory is unavailable: %s", filepath.Dir(jsonPath))
+			}
+			cr.jsonPath = jsonPath
 		}
 	}
 
 	return cr, nil
 }
 
-// Report safely adds a finding and optionally streams it to the JSON destination.
+// Report safely buffers an observation; JSON is written only by Finalize.
 func (r *ConcurrentReporter) Report(f Finding) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-
-	r.findings = append(r.findings, f)
-
-	if r.jsonEncoder != nil {
-		_ = r.jsonEncoder.Encode(f)
+	if r.finalized {
+		return
 	}
+	r.findings = append(r.findings, f)
+}
+
+// Finalize stores and writes the canonical scan result after correlation.
+func (r *ConcurrentReporter) Finalize(findings []Finding) (finalErr error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.finalized {
+		return r.finalErr
+	}
+	r.findings = CloneFindings(findings)
+	SortFindings(r.findings)
+	r.finalized = true
+	defer func() { r.finalErr = finalErr }()
+	if r.jsonPath != "" {
+		if info, err := os.Lstat(r.jsonPath); err == nil && !info.Mode().IsRegular() {
+			return fmt.Errorf("JSON output must be a regular file: %s", r.jsonPath)
+		}
+		file, err := os.CreateTemp(filepath.Dir(r.jsonPath), ".aether-json-*.tmp")
+		if err != nil {
+			return fmt.Errorf("create JSON report: %w", err)
+		}
+		r.jsonFile, r.jsonEncoder = file, json.NewEncoder(file)
+		defer func() {
+			_ = file.Close()
+			_ = os.Remove(file.Name())
+			r.jsonFile, r.jsonEncoder = nil, nil
+		}()
+	}
+	if r.jsonEncoder == nil {
+		return nil
+	}
+	for _, f := range r.findings {
+		if err := r.jsonEncoder.Encode(f); err != nil {
+			r.finalErr = fmt.Errorf("write final finding JSON: %w", err)
+			return r.finalErr
+		}
+	}
+	if r.jsonFile != nil {
+		if err := r.jsonFile.Sync(); err != nil {
+			r.finalErr = fmt.Errorf("sync final finding JSON: %w", err)
+			return r.finalErr
+		}
+		if err := r.jsonFile.Close(); err != nil {
+			r.finalErr = fmt.Errorf("close final finding JSON: %w", err)
+			return r.finalErr
+		}
+		if err := os.Rename(r.jsonFile.Name(), r.jsonPath); err != nil {
+			return fmt.Errorf("replace JSON report: %w", err)
+		}
+	}
+	return nil
 }
 
 // Findings returns a deterministically sorted copy of all recorded findings.
@@ -86,8 +143,7 @@ func (r *ConcurrentReporter) Findings() []Finding {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	copied := make([]Finding, len(r.findings))
-	copy(copied, r.findings)
+	copied := CloneFindings(r.findings)
 	SortFindings(copied)
 	return copied
 }
@@ -128,7 +184,7 @@ func (r *ConcurrentReporter) Close() error {
 		}
 		return closeErr
 	}
-	return nil
+	return r.finalErr
 }
 
 // FindingAccumulator collects findings during a scan sweep and provides post-scan correlation.

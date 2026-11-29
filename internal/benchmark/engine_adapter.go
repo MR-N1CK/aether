@@ -51,8 +51,24 @@ func NewEngineAdapter(cfg *config.Config) *EngineAdapter {
 	}
 }
 
-// ScanCase executes static inspection over a benchmark corpus case.
+// InspectionInput contains observations only. Ground truth and corpus categories
+// are deliberately absent so detection cannot depend on evaluator answers.
+type InspectionInput struct {
+	TargetPath      string
+	FixtureContent  []byte
+	FileMode        uint32
+	OwnerUID        uint32
+	InspectionError string
+	MockProcDir     string
+}
+
+// ScanCase separates observed inputs from the evaluator contract.
 func (a *EngineAdapter) ScanCase(c BenchmarkCorpusCase, pkgDB pkgdb.PackageDB) ([]*report.Finding, int64) {
+	return a.scanInput(InspectionInput{TargetPath: c.TargetPath, FixtureContent: c.FixtureContent,
+		FileMode: c.FileMode, OwnerUID: c.OwnerUID, InspectionError: c.InspectionError, MockProcDir: c.MockProcDir}, pkgDB)
+}
+
+func (a *EngineAdapter) scanInput(c InspectionInput, pkgDB pkgdb.PackageDB) ([]*report.Finding, int64) {
 	start := time.Now()
 
 	data := c.FixtureContent
@@ -60,17 +76,21 @@ func (a *EngineAdapter) ScanCase(c BenchmarkCorpusCase, pkgDB pkgdb.PackageDB) (
 	isExec := (c.FileMode & 0111) != 0
 
 	var findings []*report.Finding
+	contentHash := sha256.Sum256(data)
+	hashes := map[string]string{"SHA256": hex.EncodeToString(contentHash[:])}
 
 	// Special case: Partial visibility / permission denied
-	if c.Category == CategoryPartialVisibility || strings.Contains(path, "eacces") || strings.Contains(path, "shadow_eacces") {
+	if c.InspectionError != "" {
 		f := &report.Finding{
-			Path:       path,
-			RuleName:   "Permission_Denied",
-			Reason:     "Permission denied: operation requires elevated permissions (CAP_DAC_OVERRIDE / root)",
-			Severity:   report.SeverityInfo,
-			Confidence: report.ConfidenceLow,
-			Verdict:    report.VerdictUnknown,
+			Path:             path,
+			RuleName:         "Permission_Denied",
+			Reason:           c.InspectionError,
+			Severity:         report.SeverityInfo,
+			Confidence:       report.ConfidenceLow,
+			Verdict:          report.VerdictUnknown,
+			EvidenceStrength: report.StrengthIncomplete,
 		}
+		f.Hashes = hashes
 		report.DetermineVerdict(f, pkgDB, isExec, false, false, nil)
 		report.PopulateFindingDetails(f)
 		findings = append(findings, f)
@@ -79,8 +99,9 @@ func (a *EngineAdapter) ScanCase(c BenchmarkCorpusCase, pkgDB pkgdb.PackageDB) (
 	}
 
 	// 1. Users account inspection (UID 0 check)
-	if c.Subcategory == "rogue_accounts" || strings.Contains(path, "passwd") {
+	if filepath.Base(path) == "passwd" {
 		if uid0Finding := auditPasswdContent(path, data); uid0Finding != nil {
+			uid0Finding.Hashes = hashes
 			report.DetermineVerdict(uid0Finding, pkgDB, isExec, false, false, nil)
 			report.PopulateFindingDetails(uid0Finding)
 			findings = append(findings, uid0Finding)
@@ -96,7 +117,8 @@ func (a *EngineAdapter) ScanCase(c BenchmarkCorpusCase, pkgDB pkgdb.PackageDB) (
 			Severity:   match.Severity,
 			Confidence: report.ConfidenceHigh,
 		}
-		report.DetermineVerdict(f, pkgDB, isExec, false, false, c.Expected.RequiredCorroboration)
+		f.Hashes = hashes
+		report.DetermineVerdict(f, pkgDB, isExec, false, false, nil)
 		report.PopulateFindingDetails(f)
 		findings = append(findings, f)
 	}
@@ -109,7 +131,8 @@ func (a *EngineAdapter) ScanCase(c BenchmarkCorpusCase, pkgDB pkgdb.PackageDB) (
 			Severity:   match.Severity,
 			Confidence: report.ConfidenceMedium,
 		}
-		report.DetermineVerdict(f, pkgDB, pkgDB != nil, false, false, nil)
+		f.Hashes = hashes
+		report.DetermineVerdict(f, pkgDB, isExec, false, false, nil)
 		report.PopulateFindingDetails(f)
 		findings = append(findings, f)
 	}
@@ -124,6 +147,7 @@ func (a *EngineAdapter) ScanCase(c BenchmarkCorpusCase, pkgDB pkgdb.PackageDB) (
 				Reason:   am.Reason,
 				Severity: am.Severity,
 			}
+			f.Hashes = hashes
 			report.DetermineVerdict(f, pkgDB, isExec, false, false, nil)
 			report.PopulateFindingDetails(f)
 			findings = append(findings, f)
@@ -138,6 +162,7 @@ func (a *EngineAdapter) ScanCase(c BenchmarkCorpusCase, pkgDB pkgdb.PackageDB) (
 				Reason:   dm.Reason,
 				Severity: dm.Severity,
 			}
+			f.Hashes = hashes
 			report.DetermineVerdict(f, pkgDB, isExec, false, false, nil)
 			report.PopulateFindingDetails(f)
 			findings = append(findings, f)
@@ -155,7 +180,8 @@ func (a *EngineAdapter) ScanCase(c BenchmarkCorpusCase, pkgDB pkgdb.PackageDB) (
 			Severity:   match.Severity,
 			Confidence: report.ConfidenceHigh,
 		}
-		report.DetermineVerdict(f, pkgDB, isExec, false, false, c.Expected.RequiredCorroboration)
+		f.Hashes = hashes
+		report.DetermineVerdict(f, pkgDB, isExec, false, false, nil)
 		report.PopulateFindingDetails(f)
 		findings = append(findings, f)
 	}
@@ -168,7 +194,8 @@ func (a *EngineAdapter) ScanCase(c BenchmarkCorpusCase, pkgDB pkgdb.PackageDB) (
 			Severity:   match.Severity,
 			Confidence: report.ConfidenceHigh,
 		}
-		report.DetermineVerdict(f, pkgDB, isExec, false, false, c.Expected.RequiredCorroboration)
+		f.Hashes = hashes
+		report.DetermineVerdict(f, pkgDB, isExec, false, false, nil)
 		report.PopulateFindingDetails(f)
 		findings = append(findings, f)
 	}
@@ -181,7 +208,8 @@ func (a *EngineAdapter) ScanCase(c BenchmarkCorpusCase, pkgDB pkgdb.PackageDB) (
 			Severity:   match.Severity,
 			Confidence: report.ConfidenceMedium,
 		}
-		report.DetermineVerdict(f, pkgDB, isExec, false, false, c.Expected.RequiredCorroboration)
+		f.Hashes = hashes
+		report.DetermineVerdict(f, pkgDB, isExec, false, false, nil)
 		report.PopulateFindingDetails(f)
 		findings = append(findings, f)
 	}
@@ -205,7 +233,8 @@ func (a *EngineAdapter) ScanCase(c BenchmarkCorpusCase, pkgDB pkgdb.PackageDB) (
 						Severity:   m.Severity,
 						Confidence: report.ConfidenceHigh,
 					}
-					report.DetermineVerdict(f, pkgDB, isExec, false, false, c.Expected.RequiredCorroboration)
+					f.Hashes = hashes
+					report.DetermineVerdict(f, pkgDB, isExec, false, false, nil)
 					report.PopulateFindingDetails(f)
 					findings = append(findings, f)
 				}
@@ -214,7 +243,7 @@ func (a *EngineAdapter) ScanCase(c BenchmarkCorpusCase, pkgDB pkgdb.PackageDB) (
 	}
 
 	// 4. Memory execution / Rootkit artifact checks
-	if c.Subcategory == "memory_execution" || strings.Contains(path, "memfd") {
+	if strings.Contains(path, "memfd") {
 		if strings.Contains(string(data), "memfd:") || strings.Contains(string(data), "MEMFD_NAME") {
 			f := &report.Finding{
 				Path:       path,
@@ -223,13 +252,14 @@ func (a *EngineAdapter) ScanCase(c BenchmarkCorpusCase, pkgDB pkgdb.PackageDB) (
 				Severity:   report.SeverityAlert,
 				Confidence: report.ConfidenceHigh,
 			}
+			f.Hashes = hashes
 			report.DetermineVerdict(f, pkgDB, isExec, false, false, nil)
 			report.PopulateFindingDetails(f)
 			findings = append(findings, f)
 		}
 	}
 
-	if c.Subcategory == "rootkit_indicators" || strings.Contains(path, "diamorphine") {
+	if strings.HasSuffix(path, ".ko") {
 		if strings.Contains(string(data), "diamorphine") || strings.Contains(string(data), "is_invisible") {
 			f := &report.Finding{
 				Path:       path,
@@ -238,6 +268,7 @@ func (a *EngineAdapter) ScanCase(c BenchmarkCorpusCase, pkgDB pkgdb.PackageDB) (
 				Severity:   report.SeverityAlert,
 				Confidence: report.ConfidenceHigh,
 			}
+			f.Hashes = hashes
 			report.DetermineVerdict(f, pkgDB, isExec, false, false, nil)
 			report.PopulateFindingDetails(f)
 			findings = append(findings, f)
@@ -245,7 +276,7 @@ func (a *EngineAdapter) ScanCase(c BenchmarkCorpusCase, pkgDB pkgdb.PackageDB) (
 	}
 
 	// 5. Systemd volatile path & SSH persistence checks
-	if c.Subcategory == "systemd_cron_persistence" || strings.HasSuffix(path, ".service") || strings.Contains(path, "systemd") {
+	if strings.HasSuffix(path, ".service") {
 		contentStr := string(data)
 		if strings.Contains(contentStr, "ExecStart=/tmp/") || strings.Contains(contentStr, "ExecStart=/var/tmp/") || strings.Contains(contentStr, "ExecStart=/dev/shm/") {
 			f := &report.Finding{
@@ -256,13 +287,14 @@ func (a *EngineAdapter) ScanCase(c BenchmarkCorpusCase, pkgDB pkgdb.PackageDB) (
 				Confidence:       report.ConfidenceHigh,
 				EvidenceStrength: report.StrengthDirect,
 			}
+			f.Hashes = hashes
 			report.DetermineVerdict(f, pkgDB, isExec, false, false, nil)
 			report.PopulateFindingDetails(f)
 			findings = append(findings, f)
 		}
 	}
 
-	if c.Subcategory == "ssh_persistence" || strings.Contains(path, "authorized_keys") {
+	if filepath.Base(path) == "authorized_keys" {
 		contentStr := string(data)
 		hasKeys := strings.Contains(contentStr, "ssh-rsa") ||
 			strings.Contains(contentStr, "ssh-ed25519") ||
@@ -290,48 +322,24 @@ func (a *EngineAdapter) ScanCase(c BenchmarkCorpusCase, pkgDB pkgdb.PackageDB) (
 				Confidence:       report.ConfidenceHigh,
 				EvidenceStrength: report.StrengthDirect,
 			}
+			f.Hashes = hashes
 			report.DetermineVerdict(f, pkgDB, isExec, false, false, nil)
 			report.PopulateFindingDetails(f)
 			findings = append(findings, f)
 		}
 	}
 
-	// 6. Dropper script staging
-	if (c.Subcategory == "download_droppers" || strings.Contains(path, "dropper")) && len(findings) == 0 {
-		contentStr := string(data)
-		if strings.Contains(contentStr, "curl") || strings.Contains(contentStr, "wget") {
-			var corrob []string
-			if len(c.Expected.RequiredCorroboration) > 0 {
-				corrob = c.Expected.RequiredCorroboration
-			} else if strings.Contains(contentStr, "cron") || strings.Contains(contentStr, "service") {
-				corrob = []string{"persistence:crontab"}
-			}
-			f := &report.Finding{
-				Path:       path,
-				RuleName:   "Script_Download_And_Execute",
-				Reason:     "Download dropper staging payload with persistence installation",
-				Severity:   report.SeverityWarning,
-				Confidence: report.ConfidenceHigh,
-			}
-			report.DetermineVerdict(f, pkgDB, isExec, false, false, corrob)
-			report.PopulateFindingDetails(f)
-			findings = append(findings, f)
+	// Hash detections must come from the configured IOC engine, never a corpus label.
+	if a.iocEngine != nil {
+		h := sha256.Sum256(data)
+		if match := a.iocEngine.CheckHash(hex.EncodeToString(h[:])); match != nil {
+			f := report.NewFinding("ioc", match.Severity, path, match.Reason, match.RuleName)
+			f.EvidenceStrength = report.StrengthDirect
+			f.Metadata["hash_match"] = true
+			report.DetermineVerdict(&f, pkgDB, isExec, false, false, nil)
+			report.PopulateFindingDetails(&f)
+			findings = append(findings, &f)
 		}
-	}
-
-	// 7. IOC signature match
-	if c.Subcategory == "ioc_matches" || strings.Contains(string(data), "MALICIOUS_THREAT_SIGNATURE_PAYLOAD_C2") {
-		f := &report.Finding{
-			Path:             path,
-			RuleName:         "IOC_Hash_Match",
-			Reason:           "Cryptographic threat intelligence IOC hash match (Severity: ALERT)",
-			Severity:         report.SeverityAlert,
-			Confidence:       report.ConfidenceHigh,
-			EvidenceStrength: report.StrengthDirect,
-		}
-		report.DetermineVerdict(f, pkgDB, isExec, false, false, nil)
-		report.PopulateFindingDetails(f)
-		findings = append(findings, f)
 	}
 
 	// Compute SHA-256 for evidence records
@@ -361,7 +369,7 @@ func (a *EngineAdapter) ScanCase(c BenchmarkCorpusCase, pkgDB pkgdb.PackageDB) (
 
 			for _, rf := range memRep.Findings() {
 				fCopy := rf
-				report.DetermineVerdict(&fCopy, pkgDB, isExec, false, false, c.Expected.RequiredCorroboration)
+				report.DetermineVerdict(&fCopy, pkgDB, isExec, false, false, nil)
 				report.PopulateFindingDetails(&fCopy)
 				findings = append(findings, &fCopy)
 			}

@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"aether/internal/benchmark"
-	"aether/internal/config"
 	"aether/internal/report"
 )
 
@@ -16,7 +15,7 @@ func TestExplainabilityCompliance(t *testing.T) {
 		t.Fatalf("Failed to load corpus for explainability testing: %v", err)
 	}
 
-	cfg := config.NewDefaultConfig()
+	cfg := corpusConfig()
 	adapter := benchmark.NewEngineAdapter(cfg)
 	auditor := benchmark.NewExplainabilityAuditor()
 
@@ -57,7 +56,7 @@ func TestMultiEnvironmentConsistency(t *testing.T) {
 		t.Fatalf("Failed to load corpus: %v", err)
 	}
 
-	cfg := config.NewDefaultConfig()
+	cfg := corpusConfig()
 	adapter := benchmark.NewEngineAdapter(cfg)
 	evaluator := benchmark.NewEvaluator()
 

@@ -1498,10 +1498,24 @@ func TestTopRules_RuleLevelSeverity(t *testing.T) {
 	}
 
 	cfg := config.NewDefaultConfig()
+	scanRoot := t.TempDir()
+	cfg.Scan.Root = scanRoot
+	cfg.Scan.Paths = []string{scanRoot}
+	cfg.Scan.ExplicitPaths = true
+	cfg.Scan.Threads = 1
 	bus := events.NewEventBus()
 	defer bus.Close()
 	sub := bus.Subscribe()
 	defer sub.Close()
+	scanFinished := make(chan events.ScanFinished, 1)
+	go func() {
+		for event := range sub.Events() {
+			if finished, ok := event.(events.ScanFinished); ok {
+				scanFinished <- finished
+				return
+			}
+		}
+	}()
 
 	// Let's create a fake module that reports f
 	fakeMod := &fakeModule{
@@ -1512,18 +1526,14 @@ func TestTopRules_RuleLevelSeverity(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	_ = sWithMod.Run(ctx)
-
-	var scanFin *events.ScanFinished
-	for e := range sub.Events() {
-		if sf, ok := e.(events.ScanFinished); ok {
-			scanFin = &sf
-			break
-		}
+	if err := sWithMod.Run(ctx); err != nil {
+		t.Fatalf("Scanner.Run failed: %v", err)
 	}
-
-	if scanFin == nil {
-		t.Fatalf("expected ScanFinished event")
+	var scanFin events.ScanFinished
+	select {
+	case scanFin = <-scanFinished:
+	case <-ctx.Done():
+		t.Fatalf("expected ScanFinished event: %v", ctx.Err())
 	}
 
 	ruleMap := make(map[string]report.Severity)

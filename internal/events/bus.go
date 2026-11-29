@@ -1,6 +1,9 @@
 package events
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 
@@ -10,18 +13,22 @@ import (
 const (
 	defaultEphemeralBufferSize = 256
 	defaultOutBufferSize       = 512
+	defaultCriticalQueueSize   = 1024
 )
 
-// EventBus provides non-blocking, asynchronous event publishing with lossless
-// guarantees for critical events (FindingRaised, ModuleStarted, ModuleFinished,
-// Error, ScanFinished) while dropping or coalescing ephemeral events (FileScanned,
-// Progress) when subscribers lag.
+// EventBus provides bounded asynchronous delivery. Critical events apply
+// publisher backpressure when a subscriber reaches its queue limit; ephemeral
+// events are dropped when subscribers lag.
 type EventBus struct {
-	mu           sync.RWMutex
-	subscribers  map[int64]*Subscription
-	attachedReps map[report.Reporter]*Subscription
-	nextID       atomic.Int64
-	closed       atomic.Bool
+	mu             sync.RWMutex
+	attachMu       sync.Mutex
+	subscribers    map[int64]*Subscription
+	attachedReps   map[report.Reporter]*Subscription
+	nextID         atomic.Int64
+	closed         atomic.Bool
+	deliveryLosses atomic.Int64
+	reporterWaits  []chan struct{}
+	reporterErr    error
 }
 
 // NewEventBus instantiates a ready-to-use EventBus.
@@ -34,43 +41,52 @@ func NewEventBus() *EventBus {
 
 // Subscription represents an active event stream for a subscriber.
 type Subscription struct {
-	id        int64
-	bus       *EventBus
-	outChan   chan Event
-	critQueue []Event
-	critMu    sync.Mutex
-	notifyCh  chan struct{}
-	ephemCh   chan Event
-	done      chan struct{}
-	closed    atomic.Bool
-	closeOnce sync.Once
+	id           int64
+	bus          *EventBus
+	outChan      chan Event
+	critQueue    []Event
+	critMu       sync.Mutex
+	critSlots    chan struct{}
+	notifyCh     chan struct{}
+	ephemCh      chan Event
+	done         chan struct{}
+	dispatchDone chan struct{}
+	sealed       bool
+	dropped      atomic.Int64
+	closed       atomic.Bool
+	closeOnce    sync.Once
 }
 
 // Subscribe registers a new subscriber receiving events via a dedicated channel.
 func (b *EventBus) Subscribe() *Subscription {
+	b.mu.Lock()
 	if b.closed.Load() {
+		b.mu.Unlock()
 		sub := &Subscription{
-			outChan: make(chan Event),
-			done:    make(chan struct{}),
+			outChan:      make(chan Event),
+			done:         make(chan struct{}),
+			dispatchDone: make(chan struct{}),
 		}
 		close(sub.outChan)
 		close(sub.done)
+		close(sub.dispatchDone)
 		sub.closed.Store(true)
 		return sub
 	}
 
 	id := b.nextID.Add(1)
 	sub := &Subscription{
-		id:        id,
-		bus:       b,
-		outChan:   make(chan Event, defaultOutBufferSize),
-		critQueue: make([]Event, 0, 64),
-		notifyCh:  make(chan struct{}, 1),
-		ephemCh:   make(chan Event, defaultEphemeralBufferSize),
-		done:      make(chan struct{}),
+		id:           id,
+		bus:          b,
+		outChan:      make(chan Event, defaultOutBufferSize),
+		critQueue:    make([]Event, 0, 64),
+		critSlots:    make(chan struct{}, defaultCriticalQueueSize),
+		notifyCh:     make(chan struct{}, 1),
+		ephemCh:      make(chan Event, defaultEphemeralBufferSize),
+		done:         make(chan struct{}),
+		dispatchDone: make(chan struct{}),
 	}
 
-	b.mu.Lock()
 	b.subscribers[id] = sub
 	b.mu.Unlock()
 
@@ -83,6 +99,8 @@ func (b *EventBus) Subscribe() *Subscription {
 // forwarding all FindingRaised events into the reporter losslessly.
 // Multiple calls with the same Reporter instance are idempotent and return the existing subscription.
 func (b *EventBus) AttachReporter(rep report.Reporter) *Subscription {
+	b.attachMu.Lock()
+	defer b.attachMu.Unlock()
 	if rep == nil || b.closed.Load() {
 		return nil
 	}
@@ -101,16 +119,51 @@ func (b *EventBus) AttachReporter(rep report.Reporter) *Subscription {
 
 	b.mu.Lock()
 	b.attachedReps[rep] = sub
+	workerDone := make(chan struct{})
+	b.reporterWaits = append(b.reporterWaits, workerDone)
 	b.mu.Unlock()
 
 	go func() {
+		defer close(workerDone)
+		defer sub.Close()
 		for e := range sub.Events() {
 			if fr, ok := e.(FindingRaised); ok {
 				rep.Report(fr.Finding)
 			}
+			if finished, ok := e.(ScanFinished); ok {
+				if finalizer, ok := rep.(report.Finalizer); ok {
+					findings := finished.Findings
+					if findings == nil {
+						findings = rep.Findings()
+					}
+					if err := finalizer.Finalize(findings); err != nil {
+						b.mu.Lock()
+						b.reporterErr = errors.Join(b.reporterErr, err)
+						b.mu.Unlock()
+					}
+				}
+				return
+			}
 		}
 	}()
 	return sub
+}
+
+// WaitReporters waits for attached sinks to process completion or channel closure.
+func (b *EventBus) WaitReporters(ctx context.Context) error {
+	b.mu.RLock()
+	waits := append([]chan struct{}(nil), b.reporterWaits...)
+	b.mu.RUnlock()
+	for _, done := range waits {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.reporterErr
 }
 
 // Unsubscribe cancels an active subscription.
@@ -131,30 +184,53 @@ func (b *EventBus) Unsubscribe(sub *Subscription) {
 	sub.close()
 }
 
-// Publish distributes an event to all active subscribers.
-// It is guaranteed to be NON-BLOCKING for the publisher:
-// - Critical events are queued losslessly in an unbounded FIFO buffer.
-// - Ephemeral events are dropped if subscriber buffers are full.
-func (b *EventBus) Publish(e Event) {
-	if e == nil || b.closed.Load() {
-		return
+// Publish applies backpressure when a bounded critical queue is full. A closed
+// subscriber is reported to the caller; ephemeral events may still be dropped.
+func (b *EventBus) Publish(e Event) error {
+	return b.PublishContext(context.Background(), e)
+}
+
+// PublishContext bounds waits for a critical queue by the scan lifetime.
+func (b *EventBus) PublishContext(ctx context.Context, e Event) error {
+	if e == nil {
+		return nil
+	}
+	if b.closed.Load() {
+		if e.IsCritical() {
+			b.deliveryLosses.Add(1)
+			return fmt.Errorf("critical %s event published after bus closure", e.Type())
+		}
+		return nil
 	}
 
 	b.mu.RLock()
-	defer b.mu.RUnlock()
-
+	subs := make([]*Subscription, 0, len(b.subscribers))
 	for _, sub := range b.subscribers {
+		subs = append(subs, sub)
+	}
+	b.mu.RUnlock()
+
+	var publishErr error
+	for _, sub := range subs {
 		if sub.closed.Load() {
 			continue
 		}
 
 		if e.IsCritical() {
-			sub.pushCritical(e)
+			if err := sub.pushCritical(ctx, e); err != nil {
+				b.deliveryLosses.Add(1)
+				sub.dropped.Add(1)
+				publishErr = errors.Join(publishErr, fmt.Errorf("critical %s event not delivered to subscriber %d: %w", e.Type(), sub.id, err))
+			}
 		} else {
 			sub.pushEphemeral(e)
 		}
 	}
+	return publishErr
 }
+
+// CriticalDeliveryLosses reports critical events discarded after a subscriber closed.
+func (b *EventBus) CriticalDeliveryLosses() int64 { return b.deliveryLosses.Load() }
 
 // Close gracefully closes all active subscriptions and shuts down the bus.
 func (b *EventBus) Close() {
@@ -189,8 +265,23 @@ func (s *Subscription) Close() {
 	}
 }
 
-func (s *Subscription) pushCritical(e Event) {
+func (s *Subscription) pushCritical(ctx context.Context, e Event) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case s.critSlots <- struct{}{}:
+	case <-s.done:
+		return fmt.Errorf("subscription closed")
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	s.critMu.Lock()
+	if s.closed.Load() || s.sealed {
+		s.critMu.Unlock()
+		<-s.critSlots
+		return fmt.Errorf("subscription closed")
+	}
 	s.critQueue = append(s.critQueue, e)
 	s.critMu.Unlock()
 
@@ -198,6 +289,7 @@ func (s *Subscription) pushCritical(e Event) {
 	case s.notifyCh <- struct{}{}:
 	default:
 	}
+	return nil
 }
 
 func (s *Subscription) pushEphemeral(e Event) {
@@ -209,6 +301,7 @@ func (s *Subscription) pushEphemeral(e Event) {
 }
 
 func (s *Subscription) dispatchLoop() {
+	defer close(s.dispatchDone)
 	defer close(s.outChan)
 
 	for {
@@ -216,17 +309,26 @@ func (s *Subscription) dispatchLoop() {
 		s.critMu.Lock()
 		if len(s.critQueue) > 0 {
 			item := s.critQueue[0]
+			s.critQueue[0] = nil
 			s.critQueue = s.critQueue[1:]
 			s.critMu.Unlock()
+			<-s.critSlots
 
 			select {
 			case s.outChan <- item:
 			case <-s.done:
-				// Drain any remaining critical items that fit before exiting
+				s.dropped.Add(1)
+				if s.bus != nil {
+					s.bus.deliveryLosses.Add(1)
+				}
 				s.drainRemainingCritical()
 				return
 			}
 			continue
+		}
+		if s.sealed {
+			s.critMu.Unlock()
+			return
 		}
 		s.critMu.Unlock()
 
@@ -258,14 +360,53 @@ func (s *Subscription) dispatchLoop() {
 func (s *Subscription) drainRemainingCritical() {
 	s.critMu.Lock()
 	defer s.critMu.Unlock()
-	for _, item := range s.critQueue {
-		select {
-		case s.outChan <- item:
-		default:
-			// If outChan is full during final shutdown, do not hang
+	for range s.critQueue {
+		<-s.critSlots
+		s.dropped.Add(1)
+		if s.bus != nil {
+			s.bus.deliveryLosses.Add(1)
 		}
 	}
 	s.critQueue = nil
+}
+
+func (s *Subscription) DroppedCritical() int64 {
+	return s.dropped.Load()
+}
+
+// Shutdown seals publishing and drains queued critical events to active readers.
+// Cancellation aborts pending dispatch and reports the undelivered event count.
+func (b *EventBus) Shutdown(ctx context.Context) error {
+	b.closed.Store(true)
+	b.mu.Lock()
+	subs := make([]*Subscription, 0, len(b.subscribers))
+	for _, sub := range b.subscribers {
+		subs = append(subs, sub)
+	}
+	b.subscribers = make(map[int64]*Subscription)
+	b.mu.Unlock()
+	for _, sub := range subs {
+		sub.critMu.Lock()
+		sub.sealed = true
+		sub.critMu.Unlock()
+		select {
+		case sub.notifyCh <- struct{}{}:
+		default:
+		}
+	}
+	var shutdownErr error
+	for _, sub := range subs {
+		select {
+		case <-sub.dispatchDone:
+		case <-ctx.Done():
+			sub.close()
+			shutdownErr = ctx.Err()
+		}
+	}
+	if lost := b.CriticalDeliveryLosses(); lost > 0 {
+		shutdownErr = errors.Join(shutdownErr, fmt.Errorf("%d critical event delivery failure(s)", lost))
+	}
+	return errors.Join(shutdownErr, b.WaitReporters(ctx))
 }
 
 func (s *Subscription) close() {
@@ -273,4 +414,5 @@ func (s *Subscription) close() {
 		s.closed.Store(true)
 		close(s.done)
 	})
+	<-s.dispatchDone
 }

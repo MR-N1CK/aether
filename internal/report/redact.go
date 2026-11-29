@@ -105,12 +105,38 @@ func RedactFinding(f *Finding, hostname string) {
 	if f == nil {
 		return
 	}
+	for i := range f.Members {
+		RedactFinding(&f.Members[i], hostname)
+	}
 	if hostname == "" {
 		hostname, _ = os.Hostname()
 	}
 
 	f.Path = RedactHostsAndUsers(f.Path, hostname)
 	f.Reason = RedactHostsAndUsers(f.Reason, hostname)
+	f.Evidence = RedactHostsAndUsers(f.Evidence, hostname)
+	f.Context = RedactHostsAndUsers(f.Context, hostname)
+	f.ConfidenceRationale = RedactHostsAndUsers(f.ConfidenceRationale, hostname)
+	if f.EvidenceRecord != nil {
+		e := f.EvidenceRecord
+		e.TargetPath = RedactHostsAndUsers(e.TargetPath, hostname)
+		e.LineContent = RedactHostsAndUsers(e.LineContent, hostname)
+		e.MatchedCondition = RedactHostsAndUsers(e.MatchedCondition, hostname)
+		e.Cmdline = RedactHostsAndUsers(e.Cmdline, hostname)
+		e.ConfidenceRationale = RedactHostsAndUsers(e.ConfidenceRationale, hostname)
+		for i := range e.CorroboratingSignals {
+			e.CorroboratingSignals[i] = RedactHostsAndUsers(e.CorroboratingSignals[i], hostname)
+		}
+		for i := range e.CorroborationDetails {
+			e.CorroborationDetails[i].Description = RedactHostsAndUsers(e.CorroborationDetails[i].Description, hostname)
+			e.CorroborationDetails[i].TargetRef = RedactHostsAndUsers(e.CorroborationDetails[i].TargetRef, hostname)
+		}
+	}
+	if f.Snippet != nil {
+		for i := range f.Snippet.Lines {
+			f.Snippet.Lines[i].Text = RedactHostsAndUsers(f.Snippet.Lines[i].Text, hostname)
+		}
+	}
 
 	if len(f.Paths) > 0 {
 		redactedPaths := make([]string, len(f.Paths))

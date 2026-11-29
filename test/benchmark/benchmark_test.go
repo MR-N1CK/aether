@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"aether/internal/benchmark"
-	"aether/internal/config"
 	"aether/internal/report"
 )
 
@@ -22,7 +21,7 @@ func TestRunDetectionBenchmark(t *testing.T) {
 		t.Fatalf("Corpus loader returned 0 cases from %s", corpusRoot)
 	}
 
-	cfg := config.NewDefaultConfig()
+	cfg := corpusConfig()
 	adapter := benchmark.NewEngineAdapter(cfg)
 	evaluator := benchmark.NewEvaluator()
 	calc := benchmark.NewMetricsCalculator()
@@ -71,7 +70,7 @@ func TestCategoryA_Benign(t *testing.T) {
 		t.Fatalf("Failed to load corpus: %v", err)
 	}
 
-	cfg := config.NewDefaultConfig()
+	cfg := corpusConfig()
 	adapter := benchmark.NewEngineAdapter(cfg)
 	evaluator := benchmark.NewEvaluator()
 
@@ -111,7 +110,7 @@ func TestCategoryB_Malicious(t *testing.T) {
 		t.Fatalf("Failed to load corpus: %v", err)
 	}
 
-	cfg := config.NewDefaultConfig()
+	cfg := corpusConfig()
 	adapter := benchmark.NewEngineAdapter(cfg)
 	evaluator := benchmark.NewEvaluator()
 
@@ -155,7 +154,7 @@ func TestCategoryC_Suspicious(t *testing.T) {
 		t.Fatalf("Failed to load corpus: %v", err)
 	}
 
-	cfg := config.NewDefaultConfig()
+	cfg := corpusConfig()
 	adapter := benchmark.NewEngineAdapter(cfg)
 	evaluator := benchmark.NewEvaluator()
 
@@ -192,7 +191,7 @@ func TestCategoryE_PartialVisibility(t *testing.T) {
 		t.Fatalf("Failed to load corpus: %v", err)
 	}
 
-	cfg := config.NewDefaultConfig()
+	cfg := corpusConfig()
 	adapter := benchmark.NewEngineAdapter(cfg)
 	evaluator := benchmark.NewEvaluator()
 
@@ -228,7 +227,7 @@ func TestCategoryD_EdgeCases(t *testing.T) {
 		t.Fatalf("Failed to load corpus: %v", err)
 	}
 
-	cfg := config.NewDefaultConfig()
+	cfg := corpusConfig()
 	adapter := benchmark.NewEngineAdapter(cfg)
 	evaluator := benchmark.NewEvaluator()
 

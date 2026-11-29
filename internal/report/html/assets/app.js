@@ -766,6 +766,17 @@
       evidCard.appendChild(metaField);
     }
 
+    if (f.members && f.members.length > 0) {
+      var membersField = el('div', 'drawer-field');
+      membersField.appendChild(el('span', 'drawer-field-label', 'Individual Member Evidence'));
+      f.members.forEach(function(member) {
+        var details = el('details', 'drawer-field');
+        details.appendChild(el('summary', '', member.path || 'Inspected member'));
+        details.appendChild(el('pre', 'code-block', JSON.stringify(member, null, 2)));
+        membersField.appendChild(details);
+      });
+      evidCard.appendChild(membersField);
+    }
     drawerBody.appendChild(evidCard);
 
     // 3. MITRE ATT&CK Mapping Card
@@ -1380,7 +1391,7 @@
         ctx.fillStyle = '#10b981';
         ctx.font = 'bold 14px monospace';
         ctx.textAlign = 'center';
-        ctx.fillText('✔  CLEAN ENDPOINT — ZERO MALICIOUS TOPOLOGY RESIDUE DETECTED', canvas.width / 2, canvas.height / 2);
+        ctx.fillText('No related entities in this report — review inspection coverage', canvas.width / 2, canvas.height / 2);
         return;
       }
 

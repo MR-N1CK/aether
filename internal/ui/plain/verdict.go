@@ -71,10 +71,10 @@ func RenderExecutiveVerdict(w io.Writer, ev events.ScanFinished, th *theme.Theme
 		postureTitle = fmt.Sprintf("ATTENTION REQUIRED — %d Warning(s) & %d Notice(s) Detected", ev.Warnings, ev.Notices)
 	case realworld.PostureLimitedVisibility:
 		riskColor = lipgloss.Color(report.PaletteAccentHex)
-		postureTitle = "LIMITED VISIBILITY — Subsystems Uninspected Due to Permissions"
+		postureTitle = "LIMITED VISIBILITY — Inspection Gaps Require Review"
 	default:
 		riskColor = lipgloss.Color(report.PaletteSafeHex)
-		postureTitle = "SAFE & HEALTHY — Zero Threats or Anomalies Identified"
+		postureTitle = "NO THREAT INDICATORS DETECTED IN INSPECTED SCOPE"
 	}
 
 	// Coverage calculation

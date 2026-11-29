@@ -62,8 +62,9 @@ func TestBaselineClassifyStates(t *testing.T) {
 	}{
 		{"same rule same hash", baselineTestFinding("/tmp/a", "Rule_A", "aa11", report.SeverityWarning), BaselineStateUnchanged},
 		{"same rule changed hash", baselineTestFinding("/tmp/a", "Rule_A", "ff99", report.SeverityWarning), BaselineStateNew},
-		{"same rule missing current hash", baselineTestFinding("/tmp/a", "Rule_A", "", report.SeverityWarning), BaselineStateUnchanged},
-		{"unpinned entry always unchanged", baselineTestFinding("/tmp/b", "Rule_B", "anything", report.SeverityNotice), BaselineStateUnchanged},
+		{"same rule missing current hash", baselineTestFinding("/tmp/a", "Rule_A", "", report.SeverityWarning), BaselineStateNew},
+		{"newly observed hash is not verified by an unpinned entry", baselineTestFinding("/tmp/b", "Rule_B", "anything", report.SeverityNotice), BaselineStateNew},
+		{"both observations have no hash", baselineTestFinding("/tmp/b", "Rule_B", "", report.SeverityNotice), BaselineStateUnchanged},
 		{"unknown path", baselineTestFinding("/tmp/c", "Rule_A", "aa11", report.SeverityWarning), BaselineStateNew},
 		{"same path different rule", baselineTestFinding("/tmp/a", "Rule_Z", "aa11", report.SeverityWarning), BaselineStateNew},
 	}

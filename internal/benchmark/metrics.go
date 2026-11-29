@@ -110,25 +110,17 @@ func (m *MetricsCalculator) CalculateMetrics(cases []BenchmarkCorpusCase, result
 		FalseNegatives: fn,
 	}
 
-	// 1. Precision calculation with zero-denominator safety
-	if tp+fp == 0 {
-		if fp == 0 {
-			metrics.Precision = 1.0 // Zero false alarms raised
-		} else {
-			metrics.Precision = 0.0
-		}
-	} else {
+	// Undefined metrics are zero-valued with explicit validity flags. An
+	// empty evaluation must never report perfect detection performance.
+	metrics.PrecisionDefined = tp+fp > 0
+	metrics.RecallDefined = tp+fn > 0
+	metrics.FalsePositiveRateDefined = fp+tn > 0
+	metrics.SuspiciousTriageDefined = catCTotal > 0
+	metrics.AbstentionDefined = catETotal > 0
+	if metrics.PrecisionDefined {
 		metrics.Precision = float64(tp) / float64(tp+fp)
 	}
-
-	// 2. Recall calculation with zero-denominator safety
-	if tp+fn == 0 {
-		if fn == 0 {
-			metrics.Recall = 1.0 // Zero positive targets missed
-		} else {
-			metrics.Recall = 0.0
-		}
-	} else {
+	if metrics.RecallDefined {
 		metrics.Recall = float64(tp) / float64(tp+fn)
 	}
 
@@ -153,16 +145,12 @@ func (m *MetricsCalculator) CalculateMetrics(cases []BenchmarkCorpusCase, result
 	}
 
 	// 6. Suspicious Triage Accuracy
-	if catCTotal == 0 {
-		metrics.SuspiciousTriageAccuracy = 100.0
-	} else {
+	if catCTotal > 0 {
 		metrics.SuspiciousTriageAccuracy = (float64(catCCorrect) / float64(catCTotal)) * 100.0
 	}
 
 	// 7. Abstention Accuracy
-	if catETotal == 0 {
-		metrics.AbstentionAccuracy = 100.0
-	} else {
+	if catETotal > 0 {
 		metrics.AbstentionAccuracy = (float64(catECorrect) / float64(catETotal)) * 100.0
 	}
 

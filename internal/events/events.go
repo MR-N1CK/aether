@@ -240,6 +240,8 @@ type CoverageStats struct {
 	SkippedNotRegular   int64          `json:"skipped_not_regular"`
 	SkippedExcluded     int64          `json:"skipped_excluded"`
 	SkippedTimeout      int64          `json:"skipped_timeout"`
+	SkippedError        int64          `json:"skipped_error"`
+	ArchiveIncomplete   int64          `json:"archive_incomplete"`
 	HashedOversize      int64          `json:"hashed_oversize"`
 	Suppressed          int64          `json:"suppressed"`
 	Acknowledged        int64          `json:"acknowledged"`
@@ -250,7 +252,7 @@ type CoverageStats struct {
 
 // TotalSkipped returns the aggregate number of files skipped during scanning.
 func (s CoverageStats) TotalSkipped() int64 {
-	return s.SkippedOversize + s.SkippedPermission + s.SkippedVanished + s.SkippedNotRegular + s.SkippedExcluded + s.SkippedTimeout
+	return s.SkippedOversize + s.SkippedPermission + s.SkippedVanished + s.SkippedNotRegular + s.SkippedExcluded + s.SkippedTimeout + s.SkippedError
 }
 
 // TotalEligible returns the total count of eligible files encountered (scanned + skipped).
@@ -262,7 +264,7 @@ func (s CoverageStats) TotalEligible() int64 {
 func (s CoverageStats) CoveragePercentage() float64 {
 	total := s.TotalEligible()
 	if total <= 0 {
-		return 100.0
+		return 0.0
 	}
 	pct := (float64(s.FilesScanned) / float64(total)) * 100.0
 	if pct > 100.0 {
@@ -273,7 +275,7 @@ func (s CoverageStats) CoveragePercentage() float64 {
 
 // HasPartialCoverage returns true if any files were skipped during scanning.
 func (s CoverageStats) HasPartialCoverage() bool {
-	return s.TotalSkipped() > 0
+	return s.TotalSkipped() > 0 || s.HashedOversize > 0 || s.ArchiveIncomplete > 0
 }
 
 // ScanFinished indicates the completion of the entire hunt operation.
@@ -303,6 +305,7 @@ type ScanFinished struct {
 	YARAActive           bool                      `json:"yara_active"`
 	YARAStatus           string                    `json:"yara_status,omitempty"`
 	AcknowledgedWarnings []report.Finding          `json:"acknowledged_warnings,omitempty"`
+	Findings             []report.Finding          `json:"findings,omitempty"`
 }
 
 func (e ScanFinished) Type() EventType      { return TypeScanFinished }

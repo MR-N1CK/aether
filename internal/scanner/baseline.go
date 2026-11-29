@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"aether/internal/report"
+	"aether/internal/safeopen"
 )
 
 // Baseline snapshots record the security-relevant state of a host at a point
@@ -67,7 +68,7 @@ func SaveBaseline(path string, findings []report.Finding, hostname, mode string,
 		Paths:     paths,
 		Entries:   make([]BaselineEntry, 0, len(findings)),
 	}
-	for _, f := range findings {
+	for _, f := range concreteBaselineFindings(findings) {
 		sha := f.Hashes["SHA256"]
 		if sha == "" && f.EvidenceRecord != nil {
 			sha = f.EvidenceRecord.SHA256
@@ -123,9 +124,21 @@ func SaveBaseline(path string, findings []report.Finding, hostname, mode string,
 	return nil
 }
 
+func concreteBaselineFindings(findings []report.Finding) []report.Finding {
+	var out []report.Finding
+	for _, finding := range findings {
+		if len(finding.Members) > 0 {
+			out = append(out, concreteBaselineFindings(finding.Members)...)
+		} else {
+			out = append(out, finding)
+		}
+	}
+	return out
+}
+
 // LoadBaseline reads and validates a baseline snapshot.
 func LoadBaseline(path string) (*BaselineFile, error) {
-	raw, err := os.ReadFile(filepath.Clean(path)) //nolint:gosec // operator-provided file path
+	raw, err := safeopen.ReadFileReadOnly(filepath.Clean(path), 64<<20)
 	if err != nil {
 		return nil, fmt.Errorf("baseline read: %w", err)
 	}
@@ -164,7 +177,7 @@ func (b *BaselineFile) Classify(f *report.Finding) string {
 	if sha == "" && f.EvidenceRecord != nil {
 		sha = f.EvidenceRecord.SHA256
 	}
-	if entry.SHA256 != "" && sha != "" && entry.SHA256 != sha {
+	if entry.SHA256 != sha {
 		return BaselineStateNew // content changed since baseline
 	}
 	return BaselineStateUnchanged

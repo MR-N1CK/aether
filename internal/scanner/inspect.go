@@ -11,10 +11,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"golang.org/x/sys/unix"
 
 	"aether/internal/config"
+	"aether/internal/events"
 	"aether/internal/ioc"
 	"aether/internal/report"
 	"aether/internal/yara"
@@ -169,7 +171,11 @@ func (s *Scanner) inspectFileWithOversize(ctx context.Context, path string, ySca
 
 	// Archive member scanning: compressed payloads re-run the script
 	// heuristics with per-member attribution (bounded extraction).
-	hArchiveMembers := scanArchiveMembers(virtPath, inspectData, s.cfg, s.pkgDB)
+	hArchiveMembers, archiveErr := scanArchiveMembers(ctx, s.memoryBudget, virtPath, inspectData, s.cfg, s.pkgDB)
+	if archiveErr != nil && ctx.Err() == nil {
+		s.archiveErrors.Add(1)
+		s.bus.PublishContext(ctx, events.Error{Time: time.Now(), Module: "archive", Path: virtPath, Err: archiveErr})
+	}
 	if len(hArchiveMembers) > 0 {
 		hDecodes = append(hDecodes, hArchiveMembers...)
 	}
@@ -242,6 +248,10 @@ func (s *Scanner) inspectFileWithOversize(ctx context.Context, path string, ySca
 				Data:      fileData,
 			}
 			matches, yErr := yScanner.Scan(target)
+			if yErr != nil {
+				s.signatureErrors.Add(1)
+				s.bus.PublishContext(ctx, events.Error{Time: time.Now(), Module: "yara", Path: virtPath, Err: yErr})
+			}
 			if yErr == nil && len(matches) > 0 {
 				yaraMatches = matches
 			}
@@ -437,7 +447,7 @@ func (s *Scanner) inspectFileWithOversize(ctx context.Context, path string, ySca
 	var yaraDeclaredStrength report.EvidenceStrength
 
 	for _, ym := range yaraMatches {
-		if isAllowlisted && ym.Severity < report.SeverityAlert {
+		if isAllowlisted && report.SeverityRank(ym.Severity) < report.SeverityRank(report.SeverityAlert) {
 			if skippedSuppressed != nil {
 				skippedSuppressed.Add(1)
 			}
@@ -487,8 +497,8 @@ func (s *Scanner) inspectFileWithOversize(ctx context.Context, path string, ySca
 			}
 		}
 
-		isDoc := strings.Contains(virtPath, ".dist-info/") || strings.Contains(virtPath, ".egg-info/") ||
-			strings.HasSuffix(virtPath, ".md") || strings.HasSuffix(virtPath, ".rst") || strings.HasSuffix(virtPath, ".txt")
+		isDoc := mode&0111 == 0 && (strings.Contains(virtPath, ".dist-info/") || strings.Contains(virtPath, ".egg-info/") ||
+			strings.HasSuffix(virtPath, ".md") || strings.HasSuffix(virtPath, ".rst") || strings.HasSuffix(virtPath, ".txt"))
 		isTestFixture := (isPkgOwned || strings.Contains(virtPath, "/usr/lib/") || strings.Contains(virtPath, "/usr/share/")) &&
 			(strings.Contains(virtPath, "/test/") || strings.Contains(virtPath, "/tests/") || strings.HasPrefix(base, "test_") || strings.Contains(base, "_test."))
 
@@ -572,6 +582,8 @@ func (s *Scanner) inspectFileWithOversize(ctx context.Context, path string, ySca
 		f := report.NewFinding("filesystem", highestSeverity, virtPath, reason, primaryRule)
 		if hashMatch != nil && hashMatch.IsHashMatch {
 			f.EvidenceStrength = report.StrengthDirect
+			f.Metadata["hash_match"] = true
+			f.Metadata["is_ioc_match"] = true
 		} else if hasExplicitAlertOrCritical && yaraDeclaredStrength == "" {
 			yaraDeclaredStrength = report.StrengthDirect
 		}
@@ -610,7 +622,7 @@ func (s *Scanner) inspectFileWithOversize(ctx context.Context, path string, ySca
 		if hasTruncatedScript {
 			f.Metadata["script_scan_truncated"] = true
 		}
-		if len(inspectData) >= 512 && highestSeverity >= report.SeverityWarning {
+		if len(inspectData) >= 512 && report.SeverityRank(highestSeverity) >= report.SeverityRank(report.SeverityWarning) {
 			if ent := ShannonEntropy(inspectData); ent > 7.2 {
 				f.Metadata["high_entropy"] = true
 				f.Metadata["entropy"] = math.Round(ent*100) / 100
@@ -659,7 +671,7 @@ func (s *Scanner) inspectFileWithOversize(ctx context.Context, path string, ySca
 
 		pkgStatus := "unowned"
 		if isPkgOwned {
-			pkgStatus = "verified_package"
+			pkgStatus = "owned_unverified"
 		}
 
 		f.EvidenceRecord = &report.EvidenceRecord{
@@ -698,8 +710,8 @@ func (s *Scanner) inspectFileWithOversize(ctx context.Context, path string, ySca
 			}
 		}
 
-		isDoc := strings.Contains(virtPath, ".dist-info/") || strings.Contains(virtPath, ".egg-info/") ||
-			strings.HasSuffix(virtPath, ".md") || strings.HasSuffix(virtPath, ".rst") || strings.HasSuffix(virtPath, ".txt")
+		isDoc := mode&0111 == 0 && (strings.Contains(virtPath, ".dist-info/") || strings.Contains(virtPath, ".egg-info/") ||
+			strings.HasSuffix(virtPath, ".md") || strings.HasSuffix(virtPath, ".rst") || strings.HasSuffix(virtPath, ".txt"))
 		isTestFixture := (isPkgOwned || strings.Contains(virtPath, "/usr/lib/") || strings.Contains(virtPath, "/usr/share/")) &&
 			(strings.Contains(virtPath, "/test/") || strings.Contains(virtPath, "/tests/") || strings.HasPrefix(base, "test_") || strings.Contains(base, "_test."))
 
@@ -722,7 +734,7 @@ func (s *Scanner) inspectFileWithOversize(ctx context.Context, path string, ySca
 		// Operator false-positive filters: a known-benign rule hit on a
 		// filtered path downgrades to INFO with an auditable note. The
 		// finding stays visible — suppression is never silent.
-		if flt := s.fpFilters.Match(primaryRule, virtPath, reason); flt != nil {
+		if flt := s.fpFilters.Match(primaryRule, virtPath, reason); flt != nil && hashMatch == nil {
 			f.Severity = report.SeverityInfo
 			f.Verdict = report.VerdictSafe
 			f.Confidence = report.ConfidenceLow

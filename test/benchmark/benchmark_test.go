@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"aether/internal/benchmark"
-	"aether/internal/config"
 	"aether/internal/report"
 )
 
@@ -22,7 +21,7 @@ func TestRunDetectionBenchmark(t *testing.T) {
 		t.Fatalf("Corpus loader returned 0 cases from %s", corpusRoot)
 	}
 
-	cfg := config.NewDefaultConfig()
+	cfg := corpusConfig()
 	adapter := benchmark.NewEngineAdapter(cfg)
 	evaluator := benchmark.NewEvaluator()
 	calc := benchmark.NewMetricsCalculator()
@@ -38,6 +37,13 @@ func TestRunDetectionBenchmark(t *testing.T) {
 	}
 
 	metrics := calc.CalculateMetrics(cases, results)
+
+	// CI accuracy gate: corpus-level precision floor. The per-case benign
+	// zero-FP invariant catches individual regressions; this catches systemic
+	// drift once the corpus scales into the hundreds of cases.
+	if metrics.Precision < 0.95 {
+		t.Fatalf("corpus precision %.2f%% below the 95%% gate (TP=%d FP=%d)", metrics.Precision*100, metrics.TruePositives, metrics.FalsePositives)
+	}
 
 	rep := benchmark.BenchmarkReport{
 		Timestamp:  time.Now().UTC().Format(time.RFC3339),
@@ -64,7 +70,7 @@ func TestCategoryA_Benign(t *testing.T) {
 		t.Fatalf("Failed to load corpus: %v", err)
 	}
 
-	cfg := config.NewDefaultConfig()
+	cfg := corpusConfig()
 	adapter := benchmark.NewEngineAdapter(cfg)
 	evaluator := benchmark.NewEvaluator()
 
@@ -104,7 +110,7 @@ func TestCategoryB_Malicious(t *testing.T) {
 		t.Fatalf("Failed to load corpus: %v", err)
 	}
 
-	cfg := config.NewDefaultConfig()
+	cfg := corpusConfig()
 	adapter := benchmark.NewEngineAdapter(cfg)
 	evaluator := benchmark.NewEvaluator()
 
@@ -148,7 +154,7 @@ func TestCategoryC_Suspicious(t *testing.T) {
 		t.Fatalf("Failed to load corpus: %v", err)
 	}
 
-	cfg := config.NewDefaultConfig()
+	cfg := corpusConfig()
 	adapter := benchmark.NewEngineAdapter(cfg)
 	evaluator := benchmark.NewEvaluator()
 
@@ -185,7 +191,7 @@ func TestCategoryE_PartialVisibility(t *testing.T) {
 		t.Fatalf("Failed to load corpus: %v", err)
 	}
 
-	cfg := config.NewDefaultConfig()
+	cfg := corpusConfig()
 	adapter := benchmark.NewEngineAdapter(cfg)
 	evaluator := benchmark.NewEvaluator()
 
@@ -221,7 +227,7 @@ func TestCategoryD_EdgeCases(t *testing.T) {
 		t.Fatalf("Failed to load corpus: %v", err)
 	}
 
-	cfg := config.NewDefaultConfig()
+	cfg := corpusConfig()
 	adapter := benchmark.NewEngineAdapter(cfg)
 	evaluator := benchmark.NewEvaluator()
 

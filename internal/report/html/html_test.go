@@ -1047,8 +1047,8 @@ func TestHTMLReport_StackedCoverageSVG(t *testing.T) {
 	if !strings.Contains(svg, `#fbbf24`) { // Perm Denied (amber)
 		t.Errorf("expected amber fill for perm denied")
 	}
-	if !strings.Contains(svg, `#8b5cf6`) { // Oversize (purple)
-		t.Errorf("expected purple fill for oversize files")
+	if !strings.Contains(svg, `#22d3ee`) { // Oversize (cyan accent — teal-only contract)
+		t.Errorf("expected cyan fill for oversize files")
 	}
 	if !strings.Contains(svg, `#64748b`) { // Excluded (slate)
 		t.Errorf("expected slate fill for excluded files")

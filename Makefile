@@ -128,7 +128,12 @@ test-packaging:
 test-fixtures:
 	go test -v -run TestFixtures ./internal/scanner/...
 
-benchmark:
+RULES_OUT ?= ./rules-starter
+
+rules-starter-pack:
+	go run ./cmd/aether rules starter-pack --out $(RULES_OUT)
+
+
 	go test -v ./test/benchmark/...
 
 lint:

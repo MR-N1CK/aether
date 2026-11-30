@@ -1,0 +1,17 @@
+{
+  "id": "BENIGN-ARC2-476",
+  "name": "Tar.Gz of Manual",
+  "category": "BENIGN",
+  "subcategory": "38_benign_archives2",
+  "target_path": "manual.tgz",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "SAFE",
+    "allowed_severities": [
+      "INFO",
+      "NOTICE"
+    ],
+    "evidence_strength": "StrengthContextual",
+    "min_confidence": "LOW"
+  }
+}

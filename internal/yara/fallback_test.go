@@ -20,6 +20,30 @@ func newTestFallbackEngine(t *testing.T) *FallbackEngine {
 	return e
 }
 
+func TestFrameworkReferencesRequireCorroboration(t *testing.T) {
+	e := New(config.NewDefaultConfig(), nil, false)
+	defer e.Close()
+	if err := e.LoadRules(nil); err != nil {
+		t.Fatal(err)
+	}
+	s := e.NewScanner()
+	defer s.Destroy()
+	matches, err := s.Scan(ScanTarget{Path: "/usr/bin/payload-builder", Data: []byte("msfvenom -p linux/x64/shell_reverse_tcp")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range matches {
+		if m.RuleName != "Linux_Malware_Botnet_Framework_Strings" {
+			continue
+		}
+		if m.Severity != report.SeverityWarning || m.Score != 60 || m.IsStrong {
+			t.Fatalf("framework reference over-escalated: %+v", m)
+		}
+		return
+	}
+	t.Fatal("framework reference disappeared instead of remaining reviewable")
+}
+
 func TestFallback_ParsesAllEmbeddedRules(t *testing.T) {
 	e := newTestFallbackEngine(t)
 	names := e.FallbackRuleNames()

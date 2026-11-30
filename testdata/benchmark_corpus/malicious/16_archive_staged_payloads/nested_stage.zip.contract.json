@@ -1,0 +1,16 @@
+{
+  "id": "MAL-ARC-413",
+  "name": "Zip Member Curl-Dropper",
+  "category": "MALICIOUS",
+  "subcategory": "16_archive_staged_payloads",
+  "target_path": "nested_stage.zip",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "SUSPICIOUS",
+    "allowed_severities": [
+      "WARNING"
+    ],
+    "evidence_strength": "StrengthContextual",
+    "min_confidence": "MEDIUM"
+  }
+}

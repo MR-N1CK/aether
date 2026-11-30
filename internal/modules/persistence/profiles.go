@@ -2,7 +2,6 @@ package persistence
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -163,7 +162,7 @@ func inspectProfileFile(virtPath, rootFS string, cfg *config.Config, pkgDB pkgdb
 	}
 
 	fileGuards := ExtractGuardedPaths(string(data))
-	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner := bufio.NewScanner(readTextForAudit(data))
 	lineNum := 0
 	var lastSuspiciousLine string
 	var allExecTargets []string

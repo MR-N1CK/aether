@@ -1,6 +1,7 @@
 package pkgdb_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -291,5 +292,129 @@ func TestPkgDB_VerifyDigest(t *testing.T) {
 	match, expected, hasDigest = db.VerifyDigest("/usr/local/bin/custom", "d41d8cd98f00b204e9800998ecf8427e")
 	if hasDigest || !match || expected != "" {
 		t.Errorf("expected hasDigest=false for unknown file, got match=%v, expected=%q, hasDigest=%v", match, expected, hasDigest)
+	}
+}
+
+func TestShouldStoreDigest(t *testing.T) {
+	cases := []struct {
+		path string
+		want bool
+	}{
+		{"/usr/bin/ls", true},
+		{"/bin/ls", true}, // legacy path, isSystemBinaryPath accepts it (NormalizePath runs before)
+		{"/usr/lib/x86_64-linux-gnu/libc.so.6", true},
+		{"/usr/libexec/postfix/smtpd", true},
+		{"/boot/vmlinuz-6.8.0", true},
+		{"/boot/initrd.img-6.8.0", true},
+		// /usr/share is NOT resident-stored (memory-bound on large distros);
+		// it is covered by the lazy per-package digest fallback in VerifyDigest.
+		{"/usr/share/pkgtools/install.sh", false},
+		{"/usr/share/perl/5.36/warnings.pm", false},
+		{"/usr/share/applications/firefox.desktop", false},
+		{"/usr/share/doc/coreutils/README", false},
+		{"/usr/share/man/man1/ls.1.gz", false},
+		{"/etc/nginx/nginx.conf", false}, // admin-edited conffiles must never digest-alert
+		{"/etc/passwd", false},
+		{"/opt/vendor/tool", false},
+		{"/home/user/tool", false},
+		{"/var/tmp/drop", false},
+	}
+	for _, tc := range cases {
+		if got := pkgdb.ShouldStoreDigest(tc.path); got != tc.want {
+			t.Errorf("ShouldStoreDigest(%q) = %v, want %v", tc.path, got, tc.want)
+		}
+	}
+}
+
+func TestPkgDB_DigestBudgetCap(t *testing.T) {
+	root := t.TempDir()
+
+	dpkgInfo := filepath.Join(root, "var/lib/dpkg/info")
+	if err := os.MkdirAll(dpkgInfo, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Feed the loader more digest entries than maxDigestEntries (400000) and
+	// verify storage stops exactly at the cap through the public API.
+	var b strings.Builder
+	const overCap = 400500
+	for i := 0; i < overCap; i++ {
+		fmt.Fprintf(&b, "d41d8cd98f00b204e9800998ecf8427e  usr/lib/data/file%07d\n", i)
+	}
+	if err := os.WriteFile(filepath.Join(dpkgInfo, "bulk.list"), []byte("/usr/lib/data\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dpkgInfo, "bulk.md5sums"), []byte(b.String()), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	db := pkgdb.New(root)
+	if !db.IsAvailable() {
+		t.Fatalf("expected db to be available, got status: %s", db.StatusNote())
+	}
+
+	// Entries within the cap are stored
+	if _, _, has := db.VerifyDigest("/usr/lib/data/file0000000", "d41d8cd98f00b204e9800998ecf8427e"); !has {
+		t.Fatal("expected first digest entry to be stored")
+	}
+	if _, _, has := db.VerifyDigest("/usr/lib/data/file0399999", "d41d8cd98f00b204e9800998ecf8427e"); !has {
+		t.Fatal("expected last in-budget digest entry to be stored")
+	}
+	// Entries beyond the cap are dropped
+	if _, _, has := db.VerifyDigest("/usr/lib/data/file0400000", "d41d8cd98f00b204e9800998ecf8427e"); has {
+		t.Errorf("expected digest entry beyond the %d-entry budget to be dropped", 400000)
+	}
+}
+
+// TestPkgDB_LazyShareDigest verifies the lazy per-package digest fallback:
+// /usr/share package files are not resident-stored, but VerifyDigest resolves
+// them on demand from the owning package's .md5sums file.
+func TestPkgDB_LazyShareDigest(t *testing.T) {
+	root := t.TempDir()
+
+	dpkgInfo := filepath.Join(root, "var/lib/dpkg/info")
+	if err := os.MkdirAll(dpkgInfo, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	sharePkgList := filepath.Join(dpkgInfo, "sharetools.list")
+	if err := os.WriteFile(sharePkgList, []byte("/usr/share/sharetools/tool.sh\n/usr/bin/sharetools-bin\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	shareMd5 := filepath.Join(dpkgInfo, "sharetools.md5sums")
+	toolDigest := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	binDigest := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	if err := os.WriteFile(shareMd5, []byte(toolDigest+"  usr/share/sharetools/tool.sh\n"+binDigest+"  usr/bin/sharetools-bin\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	db := pkgdb.New(root)
+	if !db.IsAvailable() {
+		t.Fatalf("expected db to be available, got status: %s", db.StatusNote())
+	}
+
+	// 1. System-binary path: resident digest, exact match
+	match, expected, hasDigest := db.VerifyDigest("/usr/bin/sharetools-bin", binDigest)
+	if !hasDigest || !match || expected != binDigest {
+		t.Errorf("expected resident match for /usr/bin/sharetools-bin, got match=%v expected=%q hasDigest=%v", match, expected, hasDigest)
+	}
+
+	// 2. /usr/share path: lazy digest, exact match despite not being resident-stored
+	match, expected, hasDigest = db.VerifyDigest("/usr/share/sharetools/tool.sh", toolDigest)
+	if !hasDigest || !match || expected != toolDigest {
+		t.Errorf("expected lazy match for /usr/share/sharetools/tool.sh, got match=%v expected=%q hasDigest=%v", match, expected, hasDigest)
+	}
+
+	// 3. /usr/share path: mismatch (trojaned package script) detected via lazy lookup
+	match, _, hasDigest = db.VerifyDigest("/usr/share/sharetools/tool.sh", "ffffffffffffffffffffffffffffffff")
+	if !hasDigest || match {
+		t.Errorf("expected lazy mismatch detection for trojaned /usr/share script, got match=%v hasDigest=%v", match, hasDigest)
+	}
+
+	// 4. Unowned /usr/share path: no digest recorded anywhere -> hasDigest=false
+	// (match defaults to true: absence of a recorded digest is not tampering evidence)
+	_, _, hasDigest = db.VerifyDigest("/usr/share/unowned/payload.sh", "ffffffffffffffffffffffffffffffff")
+	if hasDigest {
+		t.Errorf("expected hasDigest=false for unowned /usr/share path, got %v", hasDigest)
 	}
 }

@@ -184,13 +184,13 @@ func TestConfig_UnknownModule_Rejected(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for unknown module name, got nil")
 	}
-	expectedSub := `unknown module "unknown_module"; valid modules are: filesystem, process, persistence, users, network, kernel`
+	expectedSub := `unknown module "unknown_module"; valid modules are: filesystem, process, persistence, users, network, kernel, container`
 	if err.Error() != expectedSub {
 		t.Errorf("expected error %q, got %q", expectedSub, err.Error())
 	}
 
-	// Valid modules should pass
-	err = config.ValidateModules([]string{"filesystem", "process", "persistence", "users", "network", "kernel"})
+	// Valid modules should pass, including the container module
+	err = config.ValidateModules([]string{"filesystem", "process", "persistence", "users", "network", "kernel", "container"})
 	if err != nil {
 		t.Errorf("expected all valid modules to pass validation, got: %v", err)
 	}

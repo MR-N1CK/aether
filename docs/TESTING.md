@@ -76,3 +76,15 @@ All test fixtures reside under `testdata/fixtures/<fixture_name>/`.
    ```bash
    make test-fixtures
    ```
+
+## Detection Accuracy Corpus (Phase-2 expansion)
+
+The contract corpus (`testdata/benchmark_corpus`) now carries **122 cases**:
+15 benign admin/documentation families, 12 dual-use installer variants, 5
+encoded-payload families (bzip2, UTF-16LE PowerShell, single-byte XOR), 4
+archive-staging families (zip/jar/war/tar/tgz members), domain-IOC staging,
+plus the original reverse-shell/webshell/ransomware/rootkit/IoC suites.
+
+CI gates (`make benchmark`): per-case zero-FP invariant on every benign
+fixture, threat-recall ≥ 95%, and a corpus-level **precision ≥ 95%** gate.
+The per-rule FP report card (metrics.go `RuleFPStat`) drives rule tuning.

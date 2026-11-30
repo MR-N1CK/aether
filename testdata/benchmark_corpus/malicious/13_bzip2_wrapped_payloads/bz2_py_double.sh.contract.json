@@ -1,0 +1,19 @@
+{
+  "id": "MAL-BZIP-403",
+  "name": "Bzip2-Wrapped Python Reverse Shell",
+  "category": "MALICIOUS",
+  "subcategory": "13_bzip2_wrapped_payloads",
+  "target_path": "bz2_py_double.sh",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "MALICIOUS",
+    "allowed_severities": [
+      "ALERT"
+    ],
+    "evidence_strength": "StrengthDirect",
+    "min_confidence": "HIGH",
+    "expected_rules": [
+      "Script_Obfuscated_Payload"
+    ]
+  }
+}

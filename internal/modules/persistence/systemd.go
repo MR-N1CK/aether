@@ -2,7 +2,6 @@ package persistence
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -206,7 +205,7 @@ func inspectSystemdGenerators(ctx context.Context, rootFS string, cfg *config.Co
 			var allExecTargets []string
 			if rErr == nil && len(data) > 0 {
 				fileGuards := ExtractGuardedPaths(string(data))
-				scanner := bufio.NewScanner(bytes.NewReader(data))
+				scanner := bufio.NewScanner(readTextForAudit(data))
 				lineNum := 0
 				for scanner.Scan() {
 					lineNum++
@@ -269,6 +268,11 @@ func inspectSystemdUnit(virtPath, rootFS string, cfg *config.Config, pkgDB pkgdb
 		return
 	}
 
+	// Runtime-generated units: /run/systemd/generator* trees are produced by
+	// systemd itself from other unit definitions at boot — derived state,
+	// not user-written persistence. Only the volatile-target generator
+	// symlink check (inspectSystemdGenerators) applies there.
+	isGenerated := strings.HasPrefix(virtPath, "/run/systemd/generator")
 	var signals []*PersistenceSignal
 
 	targetVirtPath := virtPath
@@ -357,7 +361,7 @@ func inspectSystemdUnit(virtPath, rootFS string, cfg *config.Config, pkgDB pkgdb
 	}
 
 	// If unowned and package DB is available: low score signal only
-	if pkgDB != nil && pkgDB.IsAvailable() && !isPackageOwned {
+	if !isGenerated && pkgDB != nil && pkgDB.IsAvailable() && !isPackageOwned {
 		// Only check unowned for top-level unit definitions
 		if strings.HasSuffix(virtPath, ".service") || strings.HasSuffix(virtPath, ".timer") || strings.HasSuffix(virtPath, ".socket") {
 			ruleName := "Persistence_Systemd_Unowned_Unit"
@@ -382,7 +386,7 @@ func inspectSystemdUnit(virtPath, rootFS string, cfg *config.Config, pkgDB pkgdb
 		recentDays = config.DefaultScorePersistRecentMtimeDays
 	}
 	cutoff := time.Now().Add(-time.Duration(recentDays) * 24 * time.Hour)
-	if !isPackageOwned && lst.ModTime().After(cutoff) {
+	if !isGenerated && !isPackageOwned && lst.ModTime().After(cutoff) {
 		signals = append(signals, &PersistenceSignal{
 			Class:      ClassRecentMod,
 			RuleName:   "Persistence_Systemd_Recently_Modified",
@@ -417,7 +421,7 @@ func inspectSystemdUnit(virtPath, rootFS string, cfg *config.Config, pkgDB pkgdb
 
 	fileGuards := ExtractGuardedPaths(string(data))
 	// Parse Exec directives
-	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner := bufio.NewScanner(readTextForAudit(data))
 	lineNum := 0
 	var allExecTargets []string
 	for scanner.Scan() {
@@ -470,7 +474,11 @@ func inspectSystemdUnit(virtPath, rootFS string, cfg *config.Config, pkgDB pkgdb
 					IsStrong:   true,
 					LineNumber: lineNum,
 				})
-			} else if !isPackageOwned {
+			} else if !isPackageOwned && !isGenerated {
+				// Runtime-generated sockets (/run/systemd/generator*) are
+				// derived state from packaged generator logic (e.g. systemd
+				// sshd-unix-local.socket) — flagged at WARNING on a stock
+				// host before this gate (2026-11-21).
 				signals = append(signals, &PersistenceSignal{
 					Class:      ClassConfigDeviation,
 					RuleName:   "Persistence_Systemd_Socket_Activation",

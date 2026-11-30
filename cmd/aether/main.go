@@ -30,6 +30,7 @@ import (
 	"aether/internal/realworld"
 	"aether/internal/report"
 	htmlreport "aether/internal/report/html"
+	"aether/internal/rulespack"
 	"aether/internal/scanner"
 	"aether/internal/setup"
 	"aether/internal/triage"
@@ -78,6 +79,7 @@ type scanCmdFlags struct {
 	oneFileSystem              bool
 	rulesDir                   string
 	fpFilters                  []string
+	profile                    string
 	baselineFile               string
 	baselineOut                string
 	trustRulesDir              bool
@@ -87,6 +89,8 @@ type scanCmdFlags struct {
 	modules                    []string
 	fileTimeout                time.Duration
 	hashOversizeMax            int64
+	procRoot                   string
+	sysRoot                    string
 }
 
 func isTerminal() bool {
@@ -119,10 +123,13 @@ func attachScanFlags(cmd *cobra.Command, sFlags *scanCmdFlags) {
 	cmd.Flags().StringVar(&sFlags.iocFile, "ioc-file", "", "Custom single IOC signature file (.txt, .hashes, .ips, .yaml)")
 	cmd.Flags().StringVar(&sFlags.allowlist, "allowlist", "", "Path to trusted SHA256 allowlist file")
 	cmd.Flags().BoolVar(&sFlags.oneFileSystem, "one-file-system", false, "Do not cross filesystem mount boundaries (default on for --full)")
+	cmd.Flags().StringVar(&sFlags.procRoot, "proc-root", "", "Live /proc of the suspect host (bind mount or VM snapshot) — enables hidden-PID/LKM, kallsyms, and taint checks during cold-mount scans")
+	cmd.Flags().StringVar(&sFlags.sysRoot, "sys-root", "", "Live /sys of the suspect host (bind mount or VM snapshot) — enables kernel taint and eBPF probe checks during cold-mount scans")
 	cmd.Flags().StringVar(&sFlags.rulesDir, "rules-dir", "", "Custom directory containing YARA rules (*.yar, *.yara)")
 	cmd.Flags().StringVar(&sFlags.baselineFile, "baseline", "", "Baseline snapshot file: classify findings as UNCHANGED since the baseline or NEW (delta hunting mode)")
 	cmd.Flags().StringVar(&sFlags.baselineOut, "baseline-out", "", "Write a baseline snapshot of this scan's findings to the given JSON file")
 	cmd.Flags().StringSliceVar(&sFlags.fpFilters, "fp-filters", nil, "False-positive filter YAML file(s): downgrade known-benign rule hits by rule+path with an auditable note (repeatable)")
+	cmd.Flags().StringVar(&sFlags.profile, "profile", "", "Built-in FP waiver profile for the host class: developer, desktop, server (waived hits stay visible as INFO with a note)")
 	cmd.Flags().BoolVar(&sFlags.trustRulesDir, "trust-rules-dir", false, "Explicitly trust rules directory without ownership/permission checks (development/testing only)")
 	cmd.Flags().BoolVar(&sFlags.trustInstalledPentestTools, "trust-installed-pentest-tools", false, "Downgrade YARA findings in well-known pentest tool directories to INFO (opt-in for pentest workstations/VMs; keep disabled for suspect endpoints)")
 	cmd.Flags().Int64Var(&sFlags.yaraMaxFileSize, "yara-max-filesize", config.DefaultYaraMaxFileSize, "Maximum file size in bytes for in-memory YARA scanning (default: 20MB); files above this are stream-hashed but skip YARA")
@@ -169,6 +176,12 @@ func executeScan(cmd *cobra.Command, args []string, gFlags *globalFlags, sFlags 
 
 	if cmd.Flags().Changed("root") {
 		cfg.Scan.Root = filepath.Clean(sFlags.root)
+	}
+	if cmd.Flags().Changed("proc-root") {
+		cfg.Scan.KernelProcRoot = filepath.Clean(sFlags.procRoot)
+	}
+	if cmd.Flags().Changed("sys-root") {
+		cfg.Scan.KernelSysRoot = filepath.Clean(sFlags.sysRoot)
 	}
 	if cmd.Flags().Changed("exclude") {
 		cfg.Scan.Excludes = sFlags.excludes
@@ -226,6 +239,12 @@ func executeScan(cmd *cobra.Command, args []string, gFlags *globalFlags, sFlags 
 	}
 	if cmd.Flags().Changed("fp-filters") {
 		cfg.Scan.FPFilterFiles = sFlags.fpFilters
+	}
+	if cmd.Flags().Changed("profile") {
+		if !scanner.ValidScanProfile(sFlags.profile) {
+			return fmt.Errorf("invalid --profile %q: valid values are developer, desktop, server", sFlags.profile)
+		}
+		cfg.Scan.Profile = strings.ToLower(strings.TrimSpace(sFlags.profile))
 	}
 	if cmd.Flags().Changed("baseline") {
 		cfg.Scan.BaselineFile = sFlags.baselineFile
@@ -342,16 +361,17 @@ func executeScan(cmd *cobra.Command, args []string, gFlags *globalFlags, sFlags 
 			scanErrChan <- s.Run(ctx)
 		}()
 
-		_ = consumer.Consume(ctx, plainSub)
-		scanErr := <-scanErrChan
-		if cfg.Scan.BaselineOut != "" && scanErr == nil {
-			if err := scanner.SaveBaseline(cfg.Scan.BaselineOut, reporter.Findings(), mustHostname(), mode, cfg.Scan.Paths); err != nil {
-				fmt.Fprintf(outWriter, "  [!] Baseline snapshot failed: %v\n", err)
-			} else {
-				fmt.Fprintf(outWriter, "  ✓ Baseline snapshot written: %s (%d findings)\n", cfg.Scan.BaselineOut, len(reporter.Findings()))
-			}
+		consumerErr := consumer.Consume(ctx, plainSub)
+		plainSub.Close()
+		if consumerErr != nil {
+			cancel()
 		}
-		if cfg.Scan.HTMLOut != "" {
+		scanErr := <-scanErrChan
+		if scanErr == nil {
+			scanErr = consumerErr
+		}
+
+		if cfg.Scan.HTMLOut != "" && scanErr == nil {
 			greenStyle := lipgloss.NewStyle().Foreground(theme.ColorNotice).Bold(true)
 			boldStyle := lipgloss.NewStyle().Bold(true)
 			if th.NoColor {
@@ -378,19 +398,20 @@ func executeScan(cmd *cobra.Command, args []string, gFlags *globalFlags, sFlags 
 	scanCtx, scanCancel := context.WithCancel(ctx)
 	defer scanCancel()
 
+	scanResult := make(chan error, 1)
 	go func() {
-		_ = s.Run(scanCtx)
+		scanResult <- s.Run(scanCtx)
 	}()
 
 	tuiErr := tui.Run(ctx, scanCancel, uiSub, th, gFlags.noAnim, mode, cfg.Scan.Threads, cfg.Scan.Paths, cfg.Scan.HTMLOut)
-	if cfg.Scan.BaselineOut != "" && tuiErr == nil {
-		if err := scanner.SaveBaseline(cfg.Scan.BaselineOut, reporter.Findings(), mustHostname(), mode, cfg.Scan.Paths); err != nil {
-			fmt.Fprintf(os.Stderr, "  [!] Baseline snapshot failed: %v\n", err)
-		} else {
-			fmt.Fprintf(os.Stderr, "  ✓ Baseline snapshot written: %s (%d findings)\n", cfg.Scan.BaselineOut, len(reporter.Findings()))
-		}
+	uiSub.Close()
+	scanCancel()
+	scanErr := <-scanResult
+	if tuiErr == nil && scanErr != nil {
+		tuiErr = scanErr
 	}
-	if cfg.Scan.HTMLOut != "" {
+
+	if cfg.Scan.HTMLOut != "" && tuiErr == nil {
 		greenStyle := lipgloss.NewStyle().Foreground(theme.ColorNotice).Bold(true)
 		boldStyle := lipgloss.NewStyle().Bold(true)
 		if th.NoColor {
@@ -737,27 +758,29 @@ pipeline as 'aether intel import'.`,
 			defer cancel()
 
 			demoDone := make(chan struct{})
-
-			// Simulated event generator
+			demoSub := bus.Subscribe()
+			defer demoSub.Close()
 			go func() {
 				defer close(demoDone)
 				runDemoGenerator(ctx, bus)
 			}()
-
+			var runErr error
 			if usePlain {
-				consumer := plain.NewConsumer(os.Stdout, th, gFlags.verbose)
-				sub := bus.Subscribe()
-				defer sub.Close()
-
-				_ = consumer.Consume(ctx, sub)
-				<-demoDone
-				return nil
+				var output io.Writer = os.Stdout
+				if demoJSONOut == "-" {
+					output = os.Stderr
+				}
+				consumer := plain.NewConsumer(output, th, gFlags.verbose)
+				runErr = consumer.Consume(ctx, demoSub)
+			} else {
+				runErr = tui.Run(ctx, cancel, demoSub, th, gFlags.noAnim, "QUICK", 8, []string{"/bin", "/etc", "/tmp", "/dev/shm"})
 			}
-
-			uiSub := bus.Subscribe()
-			defer uiSub.Close()
-
-			return tui.Run(ctx, cancel, uiSub, th, gFlags.noAnim, "QUICK", 8, []string{"/bin", "/etc", "/tmp", "/dev/shm"})
+			demoSub.Close()
+			cancel()
+			<-demoDone
+			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer shutdownCancel()
+			return errors.Join(runErr, bus.Shutdown(shutdownCtx))
 		},
 	}
 	demoCmd.Flags().StringVar(&demoJSONOut, "json-out", "", "Output report destination path for demo JSON format")
@@ -1029,6 +1052,60 @@ using the YARA-X engine, checking syntax, namespaces, and variables without runn
 			return nil
 		},
 	}
+	// Starter-pack builder: vetted community YARA rules with FP curation.
+	var spOut, spFile, spSource, spBenign string
+	var spMaxRules int
+	var spTimeoutSec int
+	starterPackCmd := &cobra.Command{
+		Use:   "starter-pack",
+		Short: "Build a vetted starter YARA ruleset from community packs (YARA-Forge Core)",
+		Long: `Downloads the YARA-Forge Core community pack (or a local --file), splits it into
+individual rules, validates every rule against the active engine, optionally filters
+false positives against a clean reference directory (--benign-dir), and writes a
+vetted starter-pack.yar plus an ATTRIBUTION.md manifest.
+
+Licensing: community rules carry their original licenses — review the source pack's
+LICENSE files before commercial redistribution.`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			res, err := rulespack.Build(cmd.Context(), config.NewDefaultConfig(), rulespack.Options{
+				SourceURL: spSource,
+				LocalFile: spFile,
+				OutDir:    spOut,
+				BenignDir: spBenign,
+				MaxRules:  spMaxRules,
+				Timeout:   time.Duration(spTimeoutSec) * time.Second,
+			})
+			if err != nil {
+				return err
+			}
+			fmt.Println("[AETHER] Starter pack build report:")
+			fmt.Printf("  Source:                    %s\n", res.Source)
+			fmt.Printf("  Raw rules:                 %d\n", res.RawRules)
+			fmt.Printf("  After dedupe:              %d\n", res.Deduped)
+			fmt.Printf("  Invalid dropped:           %d\n", res.Invalid)
+			fmt.Printf("  Benign-dir FP dropped:     %d\n", res.FPDropped)
+			fmt.Printf("  Rules written:             %d\n", res.Written)
+			fmt.Printf("  Pack file:                 %s\n", res.OutFile)
+			fmt.Printf("  Attribution:               %s\n", res.AttributionFile)
+			if len(res.DroppedNames) > 0 {
+				fmt.Println("\n[AETHER] Dropped rules:")
+				for _, n := range res.DroppedNames {
+					fmt.Printf("  [DROP] %s\n", n)
+				}
+			}
+			fmt.Printf("\n[AETHER] Next: scan with --rules-dir %s (root-owned dirs only — trust enforcement)\n", spOut)
+			return nil
+		},
+	}
+	starterPackCmd.Flags().StringVar(&spOut, "out", "", "Output directory for starter-pack.yar + ATTRIBUTION.md (required)")
+	starterPackCmd.Flags().StringVar(&spFile, "file", "", "Local pack file (.zip or .yar) — offline mode, skips download")
+	starterPackCmd.Flags().StringVar(&spSource, "source-url", "", fmt.Sprintf("Override pack URL (default: %s)", rulespack.DefaultSourceURL))
+	starterPackCmd.Flags().StringVar(&spBenign, "benign-dir", "", "Clean reference directory: rules that fire on it are dropped (FP curation)")
+	starterPackCmd.Flags().IntVar(&spMaxRules, "max-rules", 0, "Cap the number of written rules (0 = unlimited)")
+	starterPackCmd.Flags().IntVar(&spTimeoutSec, "timeout", 300, "Download timeout in seconds")
+	_ = starterPackCmd.MarkFlagRequired("out")
+	rulesCmd.AddCommand(starterPackCmd)
+
 	rulesCmd.AddCommand(validateCmd)
 
 	// Threat intelligence command

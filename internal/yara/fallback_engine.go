@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"sync"
 	"sync/atomic"
 
 	"aether/internal/config"
@@ -31,11 +32,13 @@ type FallbackEngine struct {
 	cfg    *config.Config
 	logger *slog.Logger
 
-	rules       []fallbackRule
-	fingerprint string
-	rulesFailed int
-	failedFiles []string
-	demoRules   bool
+	rules            []fallbackRule
+	prefilter        *prefilter // literal gate over all patterns; nil when nothing gated
+	disablePrefilter bool       // test hook: evaluate every pattern ungated
+	fingerprint      string
+	rulesFailed      int
+	failedFiles      []string
+	demoRules        bool
 
 	filesScanned    atomic.Int64
 	skippedOversize atomic.Int64
@@ -77,6 +80,7 @@ func (e *FallbackEngine) loadSource(origin, src string) {
 		return
 	}
 	e.rules = append(e.rules, rules...)
+	e.prefilter = buildPrefilter(e.rules)
 }
 
 // LoadRules parses operator-provided rule files written in the supported
@@ -101,7 +105,25 @@ func (e *FallbackEngine) LoadRules(rulePaths []string) error {
 }
 
 func (e *FallbackEngine) NewScanner() Scanner {
-	return &fallbackScanner{e: e}
+	maxPatterns := 0
+	for i := range e.rules {
+		if len(e.rules[i].Patterns) > maxPatterns {
+			maxPatterns = len(e.rules[i].Patterns)
+		}
+	}
+	nNeedles := 0
+	if e.prefilter != nil {
+		nNeedles = len(e.prefilter.needles)
+	}
+	return &fallbackScanner{
+		e: e,
+		scratch: sync.Pool{New: func() any {
+			return &fallbackScratch{
+				matched: make(map[string]bool, maxPatterns),
+				present: make([]bool, nNeedles),
+			}
+		}},
+	}
 }
 
 func (e *FallbackEngine) Coverage() events.YARACoverageStats {
@@ -142,24 +164,41 @@ func (e *FallbackEngine) StatusString() string {
 func (e *FallbackEngine) Close() error { return nil }
 
 type fallbackScanner struct {
-	e *FallbackEngine
+	e       *FallbackEngine
+	scratch sync.Pool
+}
+
+type fallbackScratch struct {
+	allIDs  []string
+	matched map[string]bool
+	present []bool // prefilter needle presence bitmap, reused across scans
 }
 
 func (s *fallbackScanner) Scan(target ScanTarget) ([]RuleMatch, error) {
-	return s.e.scan(target)
+	scratch := s.scratch.Get().(*fallbackScratch)
+	matches, err := s.e.scanWithScratch(target, scratch)
+	clear(scratch.matched)
+	scratch.allIDs = scratch.allIDs[:0]
+	s.scratch.Put(scratch)
+	return matches, err
 }
 
 func (s *fallbackScanner) Destroy() {}
 
 // scan evaluates every size-eligible rule against the target buffer.
 func (e *FallbackEngine) scan(target ScanTarget) ([]RuleMatch, error) {
+	return e.scanWithScratch(target, &fallbackScratch{matched: make(map[string]bool)})
+}
+
+func (e *FallbackEngine) scanWithScratch(target ScanTarget, scratch *fallbackScratch) ([]RuleMatch, error) {
 	if len(e.rules) == 0 {
 		return nil, nil
 	}
 	data := target.Data
 
-	// One lowercased view shared by all nocase literal patterns of
-	// size-eligible rules; regexes handle case via (?i) instead.
+	// One lowercased view shared by all nocase needles of size-eligible
+	// rules (literal patterns match against it, nocase regex needles are
+	// gated against it); case-sensitive regexes handle case via RE2 flags.
 	var low []byte
 	needLow := false
 	for i := range e.rules {
@@ -169,7 +208,7 @@ func (e *FallbackEngine) scan(target ScanTarget) ([]RuleMatch, error) {
 		}
 		if !needLow {
 			for _, p := range r.Patterns {
-				if !p.IsRegex && p.NoCase {
+				if p.needleNocase {
 					needLow = true
 					break
 				}
@@ -178,6 +217,16 @@ func (e *FallbackEngine) scan(target ScanTarget) ([]RuleMatch, error) {
 	}
 	if needLow {
 		low = bytes.ToLower(data)
+	}
+
+	// Literal prefilter: one Aho-Corasick pass over the buffer (plus the
+	// lowercase view when a nocase needle exists) marks which patterns are
+	// still possible. Skipping a pattern whose required needle is absent is
+	// sound — the pattern provably cannot match — so verdicts are unchanged.
+	var present []bool
+	if e.prefilter != nil && !e.disablePrefilter {
+		present = e.prefilter.mark(data, low, scratch.present)
+		scratch.present = present
 	}
 
 	var matches []RuleMatch
@@ -191,16 +240,25 @@ func (e *FallbackEngine) scan(target ScanTarget) ([]RuleMatch, error) {
 			continue
 		}
 
-		ctx := &condCtx{data: data, matched: make(map[string]bool, len(r.Patterns))}
+		clear(scratch.matched)
+		ids := scratch.allIDs[:0]
 		firstOffset := -1
 		for _, p := range r.Patterns {
-			ctx.allIDs = append(ctx.allIDs, p.ID)
+			ids = append(ids, p.ID)
+			if len(p.needle) > 0 && p.needleID < int32(len(present)) && !present[p.needleID] {
+				// Required literal absent: the pattern cannot match. Leave it
+				// unmatched (matched map stays false for its ID) without
+				// paying for the regex/literal search.
+				continue
+			}
 			ok, off := fallbackPatternMatches(p, data, low)
-			ctx.matched[p.ID] = ok
+			scratch.matched[p.ID] = ok
 			if ok && off >= 0 && (firstOffset == -1 || off < firstOffset) {
 				firstOffset = off
 			}
 		}
+		scratch.allIDs = ids
+		ctx := &condCtx{data: data, allIDs: ids, matched: scratch.matched}
 		if !r.Cond.eval(ctx) {
 			continue
 		}

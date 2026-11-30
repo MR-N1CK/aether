@@ -1,0 +1,17 @@
+{
+  "id": "BENIGN-ADMIN3-482",
+  "name": "Sshd Audit Script",
+  "category": "BENIGN",
+  "subcategory": "40_more_admin_scripts",
+  "target_path": "sshd_audit.sh",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "SAFE",
+    "allowed_severities": [
+      "INFO",
+      "NOTICE"
+    ],
+    "evidence_strength": "StrengthContextual",
+    "min_confidence": "LOW"
+  }
+}

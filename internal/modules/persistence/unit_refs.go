@@ -2,7 +2,6 @@ package persistence
 
 import (
 	"bufio"
-	"bytes"
 	"os"
 	"path/filepath"
 	"sort"
@@ -89,7 +88,7 @@ func CollectEnabledUnitRefs(rootFS string, maxRefs int) map[string][]string {
 		if err != nil || len(data) == 0 {
 			return nil
 		}
-		scan := bufio.NewScanner(bytes.NewReader(data))
+		scan := bufio.NewScanner(readTextForAudit(data))
 		scan.Buffer(make([]byte, 0, 64*1024), int(unitRefMaxUnitBytes))
 		execSet := make(map[string]bool)
 		for scan.Scan() {

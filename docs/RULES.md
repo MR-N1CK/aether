@@ -210,3 +210,82 @@ are downgraded to `INFO` with the original severity recorded in metadata (`origi
 > sudo aether scan --full --trust-installed-pentest-tools=true
 > ```
 
+
+## 8. Known-Benign Path Suppression Schema (`configs/known_benign.yaml`)
+
+Known-benign rules suppress the ELF-in-temp heuristic for verified tooling
+cache paths. Hash, YARA, and path-IOC evaluation still run on every
+suppressed file. Rule fields:
+
+| Field | Meaning |
+|---|---|
+| `path_regex` | Anchored regex matched against the virtual file path (and its base name). |
+| `reason` | Human-readable justification, echoed on `Benign_Suppressed_File` INFO findings. |
+| `owner_matches_name_uid` | Regex must capture the owner UID from the path; it must equal the file's owner UID, otherwise the rule does not apply (fail-closed). |
+| `executable_only` | Rule suppresses only executable files. |
+| `non_executable_only` | Rule suppresses only non-executable files. |
+
+Masquerading defense: build-cache directories are only trusted for
+**non-executable artifacts**; executable files must additionally match the
+tool's canonical output layout (e.g. Go's `go-buildNNNN/bNNN/exe/`). A
+broad `^/tmp/go-build.*` rule would let an attacker stage a binary inside a
+poison-named cache directory and lose the strongest volatile-path signal.
+
+## 9. File Capability (`setcap`) Detection — native heuristics only
+
+File capabilities (`security.capability` xattr) are the modern replacement
+for SUID drops and bypass mode-bit heuristics entirely. Because YARA rules
+match file *content*, capability detection is structurally impossible in
+YARA — this check is native-only by design (the documented exception to the
+dual-engine rule in AGENTS.md §2):
+
+| Rule | Severity | Trigger |
+|---|---|---|
+| `Heuristic_File_Capability_Volatile` | ALERT 85 | Executable with any file capability in a volatile (`/tmp`, `/var/tmp`, `/dev/shm`, `/run`) or world-writable directory |
+| `Heuristic_File_Capability_Dangerous` | WARNING 70 | Unowned executable with dangerous bits (`cap_sys_admin`, `cap_sys_ptrace`, `cap_bpf`, `cap_dac_override`, `cap_setuid`, …) |
+| `Heuristic_File_Capability_Present` | NOTICE 35 | Any other file capability on an unowned executable |
+
+Package-managed executables (`ping`, `dumpcap`) are exempt via package
+grounding. The xattr is read with `Fgetxattr` on the already-open safeopen
+descriptor (no additional open, O_NOFOLLOW semantics inherited). MITRE:
+T1548.001 + T1068.
+
+## 10. Package Digest Grounding (`pkgdb`)
+
+Resident digest verification covers system binary paths plus `/boot`
+(kernel images and initramfs). `/usr/share` package scripts and data are
+verified through the **lazy per-package digest fallback**: when a file's
+digest is not resident, the owning package's `.md5sums` is loaded on demand
+(bounded cache). `/etc` is deliberately never digest-checked — admin-edited
+conffiles are expected and would false-alert every customized config.
+
+## 11. Starter Pack Automation (`aether rules starter-pack`)
+
+Phase-2+ automation builds a **vetted starter ruleset** from the community
+ecosystem in one command:
+
+```bash
+# Download YARA-Forge Core, validate + write starter-pack.yar + ATTRIBUTION.md
+aether rules starter-pack --out /etc/aether/rules/starter
+
+# False-positive curation: rules that fire on a clean reference dir are dropped
+aether rules starter-pack --out /etc/aether/rules/starter --benign-dir /path/to/clean-host-sample
+
+# Offline mode with a locally downloaded pack
+aether rules starter-pack --file ~/Downloads/yara-forge-rules-core.zip --out ...
+
+# Cap the pack size (deterministic, alphabetical order)
+aether rules starter-pack --out ... --max-rules 2000
+```
+
+Pipeline: download (magic-detected zip/unpack) → split into individual rules
+(brace/comment/string-aware splitter) → dedupe → per-rule validation
+(**strict YARA-X compile** when built with `-tags yara`; lenient fallback
+parse otherwise — the chosen validator is reported) → benign-dir FP filter
+→ deterministic cap → `starter-pack.yar` + `ATTRIBUTION.md` (provenance,
+counts, full drop list).
+
+Measured: YARA-Forge Core (2026-11 pack) yields **4308 deduplicated rules**;
+the built pack loads through the dual engine and detects fixture malware
+with community signatures. Licensing: rules carry their original licenses —
+review the source pack LICENSE files before commercial redistribution.

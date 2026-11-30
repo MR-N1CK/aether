@@ -1,0 +1,17 @@
+{
+  "id": "BENIGN-ADMIN-429",
+  "name": "Logrotate Local Script",
+  "category": "BENIGN",
+  "subcategory": "27_admin_maintenance",
+  "target_path": "logrotate_local.sh",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "SAFE",
+    "allowed_severities": [
+      "INFO",
+      "NOTICE"
+    ],
+    "evidence_strength": "StrengthContextual",
+    "min_confidence": "LOW"
+  }
+}

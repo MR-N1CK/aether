@@ -1,0 +1,18 @@
+{
+  "id": "MAL-PERS-101",
+  "name": "Cron @reboot Download-and-Execute Persistence",
+  "category": "MALICIOUS",
+  "subcategory": "systemd_cron_persistence",
+  "target_path": "persistence_cron_reboot_dropper.sh",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "SUSPICIOUS",
+    "allowed_severities": [
+      "WARNING"
+    ],
+    "expected_rules": [
+      "Script_Download_And_Execute"
+    ],
+    "mitre_technique": "T1059.004"
+  }
+}

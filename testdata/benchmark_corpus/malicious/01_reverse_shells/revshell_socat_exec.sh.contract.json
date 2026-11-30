@@ -1,0 +1,14 @@
+{
+  "id": "MAL-REV-104",
+  "name": "Socat EXEC PTY Reverse Shell",
+  "category": "MALICIOUS",
+  "subcategory": "reverse_shells",
+  "target_path": "revshell_socat_exec.sh",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "MALICIOUS",
+    "allowed_severities": ["ALERT"],
+    "expected_rules": ["Script_Socat_Reverse_Shell"],
+    "mitre_technique": "T1059.004"
+  }
+}

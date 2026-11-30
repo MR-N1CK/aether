@@ -1,0 +1,17 @@
+{
+  "id": "BENIGN-DOC-436",
+  "name": "Documentation with Installer Command",
+  "category": "BENIGN",
+  "subcategory": "28_package_documentation",
+  "target_path": "docs_readme.md",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "SAFE",
+    "allowed_severities": [
+      "INFO",
+      "NOTICE"
+    ],
+    "evidence_strength": "StrengthContextual",
+    "min_confidence": "LOW"
+  }
+}

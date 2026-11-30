@@ -77,7 +77,7 @@ func TestDetermineVerdict_Matrix(t *testing.T) {
 			expectedVerdict:    report.VerdictMalicious,
 			expectedSeverity:   report.SeverityAlert,
 			expectedConfidence: report.ConfidenceHigh,
-			expectedPkgStatus:  "modified_package",
+			expectedPkgStatus:  "owned_unverified",
 			expectedStrength:   report.StrengthDirect,
 			expectedProfile:    "standard",
 		},
@@ -90,7 +90,7 @@ func TestDetermineVerdict_Matrix(t *testing.T) {
 			expectedVerdict:    report.VerdictSafe,
 			expectedSeverity:   report.SeverityNotice,
 			expectedConfidence: report.ConfidenceLow,
-			expectedPkgStatus:  "verified_package",
+			expectedPkgStatus:  "owned_unverified",
 			expectedStrength:   report.StrengthContextual,
 			expectedProfile:    "doc_metadata",
 		},
@@ -103,7 +103,7 @@ func TestDetermineVerdict_Matrix(t *testing.T) {
 			expectedVerdict:    report.VerdictSafe,
 			expectedSeverity:   report.SeverityNotice,
 			expectedConfidence: report.ConfidenceLow,
-			expectedPkgStatus:  "verified_package",
+			expectedPkgStatus:  "owned_unverified",
 			expectedStrength:   report.StrengthContextual,
 			expectedProfile:    "package_test",
 		},
@@ -143,7 +143,7 @@ func TestDetermineVerdict_Matrix(t *testing.T) {
 			expectedVerdict:    report.VerdictSuspicious,
 			expectedSeverity:   report.SeverityNotice,
 			expectedConfidence: report.ConfidenceLow,
-			expectedPkgStatus:  "verified_package",
+			expectedPkgStatus:  "owned_unverified",
 			expectedStrength:   report.StrengthContextual,
 			expectedProfile:    "standard",
 		},
@@ -281,7 +281,7 @@ func TestVendorAppTreeDemotion(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFinding(tc.rule, tc.path, tc.exec)
 			if tc.ioc {
-				f.Metadata["is_ioc_match"] = true
+				f.Metadata["hash_match"] = true
 			}
 			verdict := report.DetermineVerdict(&f, nil, tc.exec, false, false, nil)
 			if verdict != tc.expected {

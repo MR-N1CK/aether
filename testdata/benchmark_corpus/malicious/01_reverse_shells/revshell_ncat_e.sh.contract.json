@@ -1,0 +1,14 @@
+{
+  "id": "MAL-REV-103",
+  "name": "Ncat UDP Exec Reverse Shell",
+  "category": "MALICIOUS",
+  "subcategory": "reverse_shells",
+  "target_path": "revshell_ncat_e.sh",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "MALICIOUS",
+    "allowed_severities": ["ALERT"],
+    "expected_rules": ["Script_Netcat_Reverse_Shell"],
+    "mitre_technique": "T1059.004"
+  }
+}

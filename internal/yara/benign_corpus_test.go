@@ -16,6 +16,7 @@ import (
 	"aether/internal/config"
 	"aether/internal/pkgdb"
 	"aether/internal/report"
+	"aether/internal/safeopen"
 )
 
 type BenignMatch struct {
@@ -70,7 +71,7 @@ func TestBenignCorpusScanning(t *testing.T) {
 			defer scanner.Destroy()
 
 			for path := range pathChan {
-				data, err := os.ReadFile(path)
+				data, err := safeopen.ReadFileReadOnly(path, 5<<20)
 				if err != nil {
 					continue
 				}
@@ -233,7 +234,7 @@ func TestBenignCorpus_ZeroMaliciousAlerts(t *testing.T) {
 				if err != nil || !d.Type().IsRegular() {
 					return nil
 				}
-				data, err := os.ReadFile(path)
+				data, err := safeopen.ReadFileReadOnly(path, 5<<20)
 				if err != nil {
 					return nil
 				}

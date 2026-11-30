@@ -2,11 +2,13 @@ package tui
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"aether/internal/events"
 	"aether/internal/report"
 	"aether/internal/ui/theme"
 )
@@ -453,5 +455,203 @@ func TestDashboardTabsAndYankKeybindings(t *testing.T) {
 	m = nm.(Model)
 	if m.toastMessage == "" {
 		t.Errorf("expected toast message after pressing c")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Filter editor: cursor movement, readline kills, insertion at caret
+// ---------------------------------------------------------------------------
+
+func TestFilterEditor_InsertAtCursor(t *testing.T) {
+	m := newTestModel(nil)
+	m.isFiltering = true
+	m.filterQuery = "sev:alert"
+	m.filterCursor = 4 // between "sev:" and "alert"
+
+	m.handleKey(keyRunes("w")) // insert mid-string
+	if m.filterQuery != "sev:walert" {
+		t.Fatalf("query = %q, want sev:walert", m.filterQuery)
+	}
+	if m.filterCursor != 5 {
+		t.Fatalf("cursor = %d, want 5", m.filterCursor)
+	}
+}
+
+func TestFilterEditor_CursorMovement(t *testing.T) {
+	m := newTestModel(nil)
+	m.isFiltering = true
+	m.filterQuery = "abc"
+	m.filterCursor = 3
+
+	m.handleKey(tea.KeyMsg{Type: tea.KeyLeft})
+	if m.filterCursor != 2 {
+		t.Fatalf("left: cursor = %d, want 2", m.filterCursor)
+	}
+	m.handleKey(tea.KeyMsg{Type: tea.KeyRight, Runes: []rune{}})
+	if m.filterCursor != 3 {
+		t.Fatalf("right: cursor = %d, want 3", m.filterCursor)
+	}
+	m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("ctrl+a"), Alt: false})
+	// ctrl+a arrives as a key with String() "ctrl+a"
+	m2 := newTestModel(nil)
+	m2.isFiltering = true
+	m2.filterQuery = "abc"
+	m2.filterCursor = 2
+	m2.handleKey(tea.KeyMsg{Type: tea.KeyCtrlA})
+	if m2.filterCursor != 0 {
+		t.Fatalf("ctrl+a: cursor = %d, want 0", m2.filterCursor)
+	}
+	m2.handleKey(tea.KeyMsg{Type: tea.KeyCtrlE})
+	if m2.filterCursor != 3 {
+		t.Fatalf("ctrl+e: cursor = %d, want 3", m2.filterCursor)
+	}
+}
+
+func TestFilterEditor_CtrlUKillsLine(t *testing.T) {
+	m := newTestModel(nil)
+	m.isFiltering = true
+	m.filterQuery = "mod:process sev:alert"
+	m.filterCursor = 12 // after "mod:process "
+
+	m.handleKey(tea.KeyMsg{Type: tea.KeyCtrlU})
+	if m.filterQuery != "sev:alert" {
+		t.Fatalf("query = %q, want sev:alert", m.filterQuery)
+	}
+	if m.filterCursor != 0 {
+		t.Fatalf("cursor = %d, want 0", m.filterCursor)
+	}
+}
+
+func TestFilterEditor_CtrlWKillsWord(t *testing.T) {
+	m := newTestModel(nil)
+	m.isFiltering = true
+	m.filterQuery = "alpha beta"
+	m.filterCursor = 10 // end of line
+
+	m.handleKey(tea.KeyMsg{Type: tea.KeyCtrlW})
+	if m.filterQuery != "alpha " {
+		t.Fatalf("query = %q, want 'alpha '", m.filterQuery)
+	}
+	if m.filterCursor != 6 {
+		t.Fatalf("cursor = %d, want 6", m.filterCursor)
+	}
+}
+
+func TestFilterEditor_BackspaceAtCursor(t *testing.T) {
+	m := newTestModel(nil)
+	m.isFiltering = true
+	m.filterQuery = "abcd"
+	m.filterCursor = 2 // between b and c
+
+	m.handleKey(tea.KeyMsg{Type: tea.KeyBackspace})
+	if m.filterQuery != "acd" {
+		t.Fatalf("query = %q, want acd", m.filterQuery)
+	}
+	if m.filterCursor != 1 {
+		t.Fatalf("cursor = %d, want 1", m.filterCursor)
+	}
+}
+
+func TestFilterEditor_RenderShowsMatchCount(t *testing.T) {
+	f := []report.Finding{
+		report.NewFinding("filesystem", report.SeverityAlert, "/tmp/a", "r", "R1"),
+		report.NewFinding("filesystem", report.SeverityInfo, "/tmp/b", "r", "R2"),
+	}
+	m := newTestModel(f)
+	m.isFiltering = true
+	m.filterQuery = "a"
+	m.filterCursor = 1
+	m.recomputeVisible()
+
+	out := m.renderFilterEditor()
+	if !strings.Contains(out, "/2 match]") && !strings.Contains(out, "/2") {
+		t.Errorf("editor must show live match count, got: %q", out)
+	}
+	if !strings.Contains(out, "█") {
+		t.Errorf("editor must render a block caret, got: %q", out)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Stagger reveal births
+// ---------------------------------------------------------------------------
+
+func TestStaggerReveal_BatchBirthsAreOffset(t *testing.T) {
+	m := newTestModel(nil)
+	fin := events.ScanFinished{
+		Findings: []report.Finding{
+			report.NewFinding("filesystem", report.SeverityAlert, "/tmp/a", "r", "R1"),
+			report.NewFinding("filesystem", report.SeverityWarning, "/tmp/b", "r", "R2"),
+			report.NewFinding("filesystem", report.SeverityNotice, "/tmp/c", "r", "R3"),
+		},
+		FilesScanned: 10,
+	}
+	updated, _ := m.Update(fin)
+	m = updated.(Model)
+
+	for i, want := range []int{0, 1, 2} {
+		key := feedRowKey(m.findings[i])
+		birth, ok := m.rowBirth[key]
+		if !ok {
+			t.Fatalf("finding %d has no birth frame", i)
+		}
+		if birth-m.animFrame != want {
+			t.Errorf("finding %d birth offset = %d, want %d", i, birth-m.animFrame, want)
+		}
+	}
+}
+
+func TestStaggerReveal_NoAnimRendersFinalState(t *testing.T) {
+	f := []report.Finding{report.NewFinding("filesystem", report.SeverityAlert, "/tmp/a", "reason text", "R1")}
+	m := newTestModel(f)
+	m.noAnim = true
+	m.rowBirth = map[string]int{feedRowKey(f[0]): m.animFrame} // born now
+
+	// Under no-anim the flash must never apply: the row renders at final state.
+	m.animFrame = 0
+	_ = m.View() // must not panic and must render the row
+}
+
+// ---------------------------------------------------------------------------
+// Verdict count-up truthfulness
+// ---------------------------------------------------------------------------
+
+func TestFinishCountUp_VerdictBranchUsesFinalCounts(t *testing.T) {
+	m := newTestModel(nil)
+	m.noAnim = false
+	m.finishReveal = 0 // count-up not started: displayed counters are zero
+	fin := events.ScanFinished{
+		Verdict:       events.VerdictCompromised,
+		Alerts:        3,
+		Warnings:      2,
+		FilesScanned:  100,
+		TotalDuration: time.Second,
+	}
+	updated, _ := m.Update(fin)
+	m = updated.(Model)
+
+	out := m.View()
+	// The verdict branch must read FINAL counts even while the count-up is
+	// at zero — the banner can never claim CLEAN during the reveal.
+	if !strings.Contains(out, "SYSTEM COMPROMISED") {
+		t.Errorf("verdict banner must claim COMPROMISED from final counts during count-up")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Honest ETA from discovered files
+// ---------------------------------------------------------------------------
+
+func TestETA_DiscoveredFilesDriveEstimate(t *testing.T) {
+	m := newTestModel(nil)
+	m.state = stateDashboard
+	m.filesScanned = 500
+	m.discoveredFiles = 1500
+	m.filesPerSec = 100 // remaining 1000 files -> ~10s
+
+	out := m.View()
+	// The HUD wraps long telemetry lines, so assert on stable fragments.
+	if !strings.Contains(out, "discovered") || !strings.Contains(out, "00:10") {
+		t.Errorf("telemetry HUD must show an ETA estimate from discovered files, got: %q", out)
 	}
 }

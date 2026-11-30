@@ -1,0 +1,40 @@
+{
+  "profile_id": "realistic-messy-host",
+  "version": "1.0.0",
+  "description": "Real-world FP regression profile: third-party tar-installed apps, hand-managed configs, ELF generators with debug strings, GPG keyrings, apparmor abstractions, MAC vendor tables. Mirrors false positives measured on a stock Kali host on 2026-11-21 (28 warnings, 26 false) - all entries below must stay at or below NOTICE.",
+  "expected_status": "SAFE",
+  "max_acceptable_alerts": 0,
+  "max_acceptable_warnings": 0,
+  "acceptable_findings": [
+    {
+      "rule_name": "Persistence_DBUS_Unowned_Service",
+      "expected_severity": "NOTICE",
+      "expected_verdict": "SAFE",
+      "reason": "Third-party tar-installed app registers D-Bus activation"
+    },
+    {
+      "rule_name": "Persistence_Firewall_Unowned_Config",
+      "expected_severity": "NOTICE",
+      "expected_verdict": "SAFE",
+      "reason": "Hand-managed firewall rules are a normal admin practice"
+    },
+    {
+      "rule_name": "Persistence_SSH_RC_Exec",
+      "expected_severity": "NOTICE",
+      "expected_verdict": "SAFE",
+      "reason": "Benign umask-only user ssh rc"
+    },
+    {
+      "rule_name": "Persistence_GRUB_Unowned_Script",
+      "expected_severity": "NOTICE",
+      "expected_verdict": "SAFE",
+      "reason": "grub.d trees unowned on third-party hosts"
+    },
+    {
+      "rule_name": "Persistence_InitRAMFS_Unowned_Hook",
+      "expected_severity": "NOTICE",
+      "expected_verdict": "SAFE",
+      "reason": "initramfs trees unowned on third-party hosts"
+    }
+  ]
+}

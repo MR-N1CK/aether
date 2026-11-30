@@ -1,0 +1,7 @@
+# Keep fixture and generated data out of GitHub language statistics.
+testdata/** linguist-vendored
+testdata/** -linguist-detectable
+docs/assets/** -linguist-detectable
+
+# Compiled test binaries are build artifacts, not source.
+*.test binary

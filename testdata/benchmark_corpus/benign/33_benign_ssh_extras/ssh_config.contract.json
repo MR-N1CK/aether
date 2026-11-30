@@ -1,0 +1,17 @@
+{
+  "id": "BENIGN-SSH-456",
+  "name": "Benign ProxyCommand (nc relay)",
+  "category": "BENIGN",
+  "subcategory": "33_benign_ssh_extras",
+  "target_path": "ssh_config",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "SAFE",
+    "allowed_severities": [
+      "INFO",
+      "NOTICE"
+    ],
+    "evidence_strength": "StrengthContextual",
+    "min_confidence": "LOW"
+  }
+}

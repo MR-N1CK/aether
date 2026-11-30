@@ -2,7 +2,6 @@ package persistence
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -76,7 +75,7 @@ func inspectLDPreload(rootFS string, cfg *config.Config, pkgDB pkgdb.PackageDB, 
 		Snippet:    RedactSnippet(content),
 	})
 
-	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner := bufio.NewScanner(readTextForAudit(data))
 	lineNum := 0
 	for scanner.Scan() {
 		lineNum++
@@ -182,7 +181,7 @@ func inspectLDSoConf(rootFS string, cfg *config.Config, cov *CheckCoverage, find
 		}
 
 		var signals []*PersistenceSignal
-		scanner := bufio.NewScanner(bytes.NewReader(data))
+		scanner := bufio.NewScanner(readTextForAudit(data))
 		lineNum := 0
 		for scanner.Scan() {
 			lineNum++
@@ -245,7 +244,7 @@ func inspectEnvironmentPreload(rootFS string, cfg *config.Config, cov *CheckCove
 	cov.Inspected++
 	var signals []*PersistenceSignal
 
-	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner := bufio.NewScanner(readTextForAudit(data))
 	lineNum := 0
 	for scanner.Scan() {
 		lineNum++

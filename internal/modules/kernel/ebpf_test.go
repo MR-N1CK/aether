@@ -77,3 +77,33 @@ func TestCheckEBPFProbes_Clean(t *testing.T) {
 		t.Errorf("expected 0 findings for clean bpffs, got %d", len(findings))
 	}
 }
+
+// TestCheckEBPFProbes_SymlinkedTracefsRefused pins the forensic-safety read path:
+// a tracefs candidate that is actually a symlink (e.g. planted on a cold forensic
+// mount to exfiltrate an unrelated file or trigger side effects) must be refused
+// by the O_NOFOLLOW open — never followed, never read, no findings, no crash.
+func TestCheckEBPFProbes_SymlinkedTracefsRefused(t *testing.T) {
+	tmpDir := t.TempDir()
+	traceDir := filepath.Join(tmpDir, "sys/kernel/tracing")
+	if err := os.MkdirAll(traceDir, 0755); err != nil {
+		t.Fatalf("failed creating test tracefs dir: %v", err)
+	}
+
+	// Sensitive payload OUTSIDE the tracefs tree that a plain os.ReadFile would
+	// have followed the symlink into.
+	bait := filepath.Join(tmpDir, "home", "user", "sensitive.log")
+	if err := os.MkdirAll(filepath.Dir(bait), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bait, []byte("p:kprobes/hook commit_creds\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(bait, filepath.Join(traceDir, "kprobe_events")); err != nil {
+		t.Fatal(err)
+	}
+
+	findings := CheckEBPFProbes(context.Background(), tmpDir, "", nil, nil)
+	if len(findings) != 0 {
+		t.Errorf("expected 0 findings — symlinked tracefs candidate must be refused by O_NOFOLLOW, got %d findings: %+v", len(findings), findings)
+	}
+}

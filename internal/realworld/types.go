@@ -19,6 +19,7 @@ const (
 	ProfilePackageMixed        = "package-mixed"
 	ProfileUpgradedPending     = "upgraded-pending"
 	ProfilePrivilegeRestricted = "privilege-restricted"
+	ProfileRealisticMessyHost  = "realistic-messy-host"
 )
 
 // SystemPosture represents the high-level security posture of an inspected host.

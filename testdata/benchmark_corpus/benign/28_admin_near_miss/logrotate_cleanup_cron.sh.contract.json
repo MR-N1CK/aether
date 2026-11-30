@@ -1,0 +1,13 @@
+{
+  "id": "BENIGN-NEARMISS-004",
+  "name": "Cron Log Maintenance Script",
+  "category": "BENIGN",
+  "subcategory": "admin_near_miss",
+  "target_path": "logrotate_cleanup_cron.sh",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "SAFE",
+    "allowed_severities": ["INFO", "NOTICE"],
+    "min_confidence": "LOW"
+  }
+}

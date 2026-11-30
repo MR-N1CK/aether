@@ -1,0 +1,19 @@
+{
+  "id": "MAL-DOM-417",
+  "name": "Known-Malicious Domain Reference (builtin demo indicator)",
+  "category": "MALICIOUS",
+  "subcategory": "17_domain_ioc_staging",
+  "target_path": "cron_beacon.sh",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "SUSPICIOUS",
+    "allowed_severities": [
+      "WARNING"
+    ],
+    "evidence_strength": "StrengthContextual",
+    "min_confidence": "MEDIUM",
+    "expected_rules": [
+      "Script_Known_Bad_Domain_Reference"
+    ]
+  }
+}

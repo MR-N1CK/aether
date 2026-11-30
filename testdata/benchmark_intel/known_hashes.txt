@@ -1,0 +1,3 @@
+# Harmless synthetic IOC reference. This hashes the complete fixture bytes;
+# the hash-looking comment inside the fixture is not an IOC lookup result.
+2b23bb613909c28f8353ffeb5441398ce77e6ebda41e388121bc6529e9e7c887 # IOC_Hash_Match

@@ -1,0 +1,16 @@
+{
+  "id": "SUSP-INST-423",
+  "name": "Pipe-Executing Installer (dual use)",
+  "category": "SUSPICIOUS",
+  "subcategory": "25_dual_use_installers",
+  "target_path": "wget_bash.sh",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "SUSPICIOUS",
+    "allowed_severities": [
+      "WARNING"
+    ],
+    "evidence_strength": "StrengthContextual",
+    "min_confidence": "MEDIUM"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "id": "BENIGN-HOOK-449",
+  "name": "dhcp_hook_default (package-owned hook)",
+  "category": "BENIGN",
+  "subcategory": "30_owned_persistence_scripts",
+  "target_path": "dhcp_hook_default",
+  "is_package_owned": true,
+  "expected": {
+    "verdict": "SAFE",
+    "allowed_severities": [
+      "INFO",
+      "NOTICE"
+    ],
+    "evidence_strength": "StrengthContextual",
+    "min_confidence": "LOW"
+  },
+  "package_name": "base-files"
+}

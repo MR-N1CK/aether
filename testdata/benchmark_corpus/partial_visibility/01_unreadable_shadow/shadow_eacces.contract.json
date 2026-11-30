@@ -5,6 +5,7 @@
   "subcategory": "unreadable_shadow",
   "target_path": "shadow_eacces.txt",
   "is_package_owned": false,
+  "inspection_error": "EACCES: permission denied while reading /etc/shadow",
   "expected": {
     "verdict": "UNKNOWN",
     "allowed_severities": ["INFO"],

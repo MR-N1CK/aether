@@ -1,0 +1,19 @@
+{
+  "id": "SUSP-U16-427",
+  "name": "UTF-16 Encoded Download Stage",
+  "category": "MALICIOUS",
+  "subcategory": "26_encoded_dual_use",
+  "target_path": "u16_stage.ps1",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "MALICIOUS",
+    "allowed_severities": [
+      "ALERT"
+    ],
+    "evidence_strength": "StrengthDirect",
+    "min_confidence": "HIGH",
+    "expected_rules": [
+      "Script_Obfuscated_Payload"
+    ]
+  }
+}

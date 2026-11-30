@@ -1,0 +1,3 @@
+# Vendor plugin paths referenced by the media stack
+/opt/vendor/media/lib/plugin.so m,
+/usr/lib/x86_64-linux-gnu/gstreamer-1.0/*.so m,

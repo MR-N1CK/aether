@@ -1,0 +1,3 @@
+#!/bin/bash
+logger -t dispatcher interface event
+exit 0

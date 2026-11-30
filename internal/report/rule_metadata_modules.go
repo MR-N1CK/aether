@@ -525,6 +525,13 @@ func registerProcessRules() {
 		ConfidenceHigh,
 		StrengthDirect)
 
+	m("Process_Local_IPC_Socket_Stdio",
+		"Process Standard I/O on Unix-Domain Socket (Local IPC)",
+		"An interactive shell or script interpreter has standard input/output on a Unix-domain socket. The socket resolves in /proc/net/unix, so this is local inter-process communication (terminal multiplexers, session managers, agent harnesses) rather than a network reverse shell. Recorded for visibility; not a network threat indicator.",
+		[]MITREMapping{{Tactic: "Command and Control", Technique: "T1095", TechniqueName: "Non-Application Layer Protocol"}},
+		[]string{"No action required for typical desktop or development hosts; the descriptor is local IPC.", "If the host should have no socket-backed stdio at all, review the process parent and command line."},
+		ConfidenceHigh)
+
 	m("Process_Kernel_Thread_Masquerade",
 		"Process Masquerading as Kernel Thread",
 		"A user-space process uses bracketed naming (e.g. [kworker/...]) but has user-space memory mappings, masquerading as a kernel thread.",
@@ -1142,12 +1149,12 @@ func registerScannerRules() {
 		StrengthDirect)
 
 	m("Linux_Malware_Botnet_Framework_Strings",
-		"Offensive Framework Payload Artifacts (YARA)",
-		"YARA rule matched artifacts of offensive frameworks: msfvenom Linux payload generation, meterpreter session markers, or multi-handler setup scripts.",
+		"Offensive Framework References",
+		"Payload-generation commands and framework session strings also occur in legitimate security tools and documentation. These references require independent evidence of unauthorized execution or persistence before indicating compromise.",
 		[]MITREMapping{{Tactic: "Command and Control", Technique: "T1071", TechniqueName: "Application Layer Protocol"}, {Tactic: "Execution", Technique: "T1059.004", TechniqueName: "Unix Shell"}},
-		[]string{"Locate and quarantine the referenced payload binary.", "Review shell histories and process executions for framework usage.", "Block the associated C2 endpoints at the perimeter."},
-		ConfidenceHigh,
-		StrengthDirect)
+		[]string{"Verify package integrity and whether framework use is authorized.", "Review process and persistence evidence for actual payload execution.", "Contain related artifacts only when independent malicious evidence supports that action."},
+		ConfidenceMedium,
+		StrengthContextual)
 
 	m("Linux_Evasion_History_AntiForensics",
 		"Shell History Anti-Forensics (YARA)",

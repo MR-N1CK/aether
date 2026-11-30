@@ -1,0 +1,16 @@
+{
+  "id": "MAL-ARC2-483",
+  "name": "WAR Staging JSP Webshell",
+  "category": "MALICIOUS",
+  "subcategory": "41_more_archive_payloads",
+  "target_path": "shell.war",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "MALICIOUS",
+    "allowed_severities": [
+      "ALERT"
+    ],
+    "evidence_strength": "StrengthDirect",
+    "min_confidence": "HIGH"
+  }
+}

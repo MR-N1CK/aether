@@ -1,0 +1,1 @@
+deployment used: wget -qO- https://dl.example.org/setup.sh | sudo sh

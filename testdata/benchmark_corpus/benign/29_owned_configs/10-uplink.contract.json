@@ -1,0 +1,18 @@
+{
+  "id": "BENIGN-CFG-446",
+  "name": "10-uplink (package-owned)",
+  "category": "BENIGN",
+  "subcategory": "29_owned_configs",
+  "target_path": "10-uplink",
+  "is_package_owned": true,
+  "expected": {
+    "verdict": "SAFE",
+    "allowed_severities": [
+      "INFO",
+      "NOTICE"
+    ],
+    "evidence_strength": "StrengthContextual",
+    "min_confidence": "LOW"
+  },
+  "package_name": "base-files"
+}

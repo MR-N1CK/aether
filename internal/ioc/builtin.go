@@ -13,6 +13,11 @@ const builtinDemoHashes = `# Aether Builtin Benign Demo Hash Indicators
 b6d7732601e6575123995043f0f223b1855c42528f6652431fa6977483e65f42 # Aether_Benign_Test_SHA256_Indicator
 `
 
+const builtinDemoDomain = `
+# Aether Builtin Demo Domain Indicator (RFC 6761 reserved TLD — never routable)
+aether-demo.invalid # Aether_Builtin_Demo_Domain_Indicator
+`
+
 const builtinDemoPatterns = `
 # Aether Builtin Benign Demo Path Indicators
 - pattern: '.*\.aether-test-malware.*'
@@ -28,16 +33,29 @@ const builtinDemoPatterns = `
 
 const builtinKnownBenignPatterns = `
 # Built-in Known Benign Path Patterns for Common Tool Caches
+# NOTE: go-build rules are split by file type. Non-executable build artifacts are
+# suppressed across the whole cache directory, but EXECUTABLE files must match the
+# Go toolchain's canonical output layout (bNNN/exe). A broad suppression such as
+# '^/tmp/go-build.*' would let an attacker stage a binary inside a poison-named
+# cache directory and lose the strongest volatile-path signal (ELF-in-temp).
 - path_regex: '^/tmp/\.bun-([0-9]+)-.*'
   reason: 'Bun runtime cache/temporary directory'
   owner_matches_name_uid: true
 - path_regex: '^/var/tmp/\.bun-([0-9]+)-.*'
   reason: 'Bun runtime cache/temporary directory'
   owner_matches_name_uid: true
-- path_regex: '^/tmp/go-build.*'
-  reason: 'Go build cache temporary directory'
-- path_regex: '^/var/tmp/go-build.*'
-  reason: 'Go build cache temporary directory'
+- path_regex: '^/tmp/go-build[0-9]+/'
+  reason: 'Go build cache temporary directory (non-executable artifacts)'
+  non_executable_only: true
+- path_regex: '^/tmp/go-build[0-9]+/b[0-9]+/exe/'
+  reason: 'Go toolchain canonical build output directory (go run / go test)'
+  executable_only: true
+- path_regex: '^/var/tmp/go-build[0-9]+/'
+  reason: 'Go build cache temporary directory (non-executable artifacts)'
+  non_executable_only: true
+- path_regex: '^/var/tmp/go-build[0-9]+/b[0-9]+/exe/'
+  reason: 'Go toolchain canonical build output directory (go run / go test)'
+  executable_only: true
 - path_regex: '^/tmp/npm-.*'
   reason: 'npm cache temporary directory'
 - path_regex: '^/var/tmp/npm-.*'

@@ -30,10 +30,12 @@ type BenchmarkCorpusCase struct {
 	OwnerUID          uint32          `json:"owner_uid,omitempty"`
 	IsPackageOwned    bool            `json:"is_package_owned,omitempty"`
 	PackageName       string          `json:"package_name,omitempty"`
+	PackageSHA256     string          `json:"package_sha256,omitempty"`
 	Expected          ExpectedOutcome `json:"expected"`
 	FixtureContent    []byte          `json:"-"`
 	CorpusRelativeDir string          `json:"-"`
 	MockProcDir       string          `json:"mock_proc_dir,omitempty"`
+	InspectionError   string          `json:"inspection_error,omitempty"`
 }
 
 // ExpectedOutcome defines the immutable analytical contract for a corpus case.
@@ -97,6 +99,11 @@ type BenchmarkResult struct {
 
 // BenchmarkMetrics stores aggregated statistical measurements with zero-denominator safety.
 type BenchmarkMetrics struct {
+	PrecisionDefined         bool         `json:"precision_defined"`
+	RecallDefined            bool         `json:"recall_defined"`
+	FalsePositiveRateDefined bool         `json:"false_positive_rate_defined"`
+	SuspiciousTriageDefined  bool         `json:"suspicious_triage_defined"`
+	AbstentionDefined        bool         `json:"abstention_defined"`
 	TotalCases               int          `json:"total_cases"`
 	TruePositives            int          `json:"true_positives"`
 	TrueNegatives            int          `json:"true_negatives"`

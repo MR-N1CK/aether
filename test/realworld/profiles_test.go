@@ -2,6 +2,7 @@ package realworld_test
 
 import (
 	"context"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"aether/internal/pkgdb"
 	"aether/internal/realworld"
 	"aether/internal/report"
+	"aether/internal/safeopen"
 	"aether/internal/scanner"
 )
 
@@ -44,8 +46,15 @@ func findTestProfilesDir(t *testing.T) string {
 	return ""
 }
 
-func runProfileAudit(t *testing.T, profileDir string) (*realworld.EnvironmentSnapshot, []report.Finding, realworld.ComprehensiveSystemAssessment, *realworld.ComplianceResult) {
+func runProfileAudit(t *testing.T, profileDir string, observed ...*events.ScanFinished) (*realworld.EnvironmentSnapshot, []report.Finding, realworld.ComprehensiveSystemAssessment, *realworld.ComplianceResult) {
 	t.Helper()
+
+	// Permission simulations run on disposable copies, never repository evidence.
+	profileCopy := t.TempDir()
+	if err := copyProfileTree(profileDir, profileCopy); err != nil {
+		t.Fatalf("copy profile: %v", err)
+	}
+	profileDir = profileCopy
 
 	loader := realworld.NewProfileLoader()
 	snapshot, err := loader.LoadSnapshot(profileDir)
@@ -67,7 +76,7 @@ func runProfileAudit(t *testing.T, profileDir string) (*realworld.EnvironmentSna
 	cfg := config.NewDefaultConfig()
 	cfg.Scan.DemoRules = true
 	cfg.Scan.TrustInstalledPentestTools = (snapshot.ProfileID == realworld.ProfileWorkstationPentest)
-	cfg.Scan.Root = "/"
+	cfg.Scan.Root = snapshot.RootFS
 	cfg.Scan.Paths = []string{snapshot.RootFS}
 	cfg.Scan.ExplicitPaths = true
 	cfg.Scan.Threads = 2
@@ -81,7 +90,27 @@ func runProfileAudit(t *testing.T, profileDir string) (*realworld.EnvironmentSna
 		t.Fatalf("NewConcurrentReporter: %v", err)
 	}
 	defer rep.Close()
-	bus.AttachReporter(rep)
+	// Drain the subscribed event stream through ScanFinished before reading results.
+	type collectedRun struct {
+		findings []report.Finding
+		finished events.ScanFinished
+	}
+	collected := make(chan collectedRun, 1)
+	sub := bus.Subscribe()
+	defer sub.Close()
+	go func() {
+		var result collectedRun
+		for ev := range sub.Events() {
+			switch e := ev.(type) {
+			case events.FindingRaised:
+				result.findings = append(result.findings, e.Finding)
+			case events.ScanFinished:
+				result.finished = e
+				collected <- result
+				return
+			}
+		}
+	}()
 
 	logger := slog.Default()
 	iocEng, _ := ioc.NewEngine(cfg, logger)
@@ -94,7 +123,10 @@ func runProfileAudit(t *testing.T, profileDir string) (*realworld.EnvironmentSna
 	usersMod := users.NewModuleWithRoot(snapshot.RootFS, iocEng, bus, logger)
 	kernelMod := kernel.NewModuleWithRoots(snapshot.RootFS, snapshot.ProcRoot, snapshot.SysRoot, iocEng, bus, logger)
 
-	mods := []modules.Module{procMod, netMod, persistMod, usersMod, kernelMod}
+	// Filesystem paths use offline-root semantics. Runtime collectors consume
+	// explicit proc snapshots separately instead of treating the copy's /tmp
+	// location as the inspected host's executable staging directory.
+	mods := []modules.Module{persistMod, usersMod, kernelMod}
 
 	sc := scanner.NewScanner(cfg, bus, rep, logger,
 		scanner.WithPackageDB(pkgDB),
@@ -103,12 +135,38 @@ func runProfileAudit(t *testing.T, profileDir string) (*realworld.EnvironmentSna
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	auditStart := time.Now()
+	runtimeRep, err := report.NewConcurrentReporter("")
+	if err != nil {
+		t.Fatalf("NewConcurrentReporter for runtime snapshots: %v", err)
+	}
+	defer runtimeRep.Close()
+	if err := procMod.Run(ctx, cfg, runtimeRep); err != nil {
+		t.Fatalf("process snapshot: %v", err)
+	}
+	if err := netMod.Run(ctx, cfg, runtimeRep); err != nil {
+		t.Fatalf("network snapshot: %v", err)
+	}
 
 	if err := sc.Run(ctx); err != nil {
 		t.Fatalf("Scanner.Run failed for profile %s: %v", snapshot.ProfileID, err)
 	}
 
-	findings := rep.Findings()
+	var result collectedRun
+	select {
+	case result = <-collected:
+	case <-ctx.Done():
+		t.Fatal("missing ScanFinished event")
+	}
+	findings := append(runtimeRep.Findings(), result.finished.Findings...)
+	findings = report.CorrelateFindings(findings)
+	procCoverage, netCoverage := procMod.Coverage(), netMod.Coverage()
+	result.finished.TotalDuration = time.Since(auditStart)
+	result.finished.ProcessCoverage = &events.ProcessCoverageStats{Inspected: procCoverage.Inspected, DurationBreakdown: procCoverage.DurationBreakdown}
+	result.finished.NetworkCoverage = &events.NetworkCoverageStats{SocketsInspected: netCoverage.SocketsInspected}
+	for _, target := range observed {
+		*target = result.finished
+	}
 
 	var gaps []realworld.CoverageGap
 	if snapshot.ProfileID == realworld.ProfilePrivilegeRestricted {
@@ -160,6 +218,7 @@ func TestRealWorldEnvironmentProfiles(t *testing.T) {
 		{realworld.ProfileContainerHost, realworld.PostureSafe, 0},
 		{realworld.ProfilePackageMixed, realworld.PostureSafe, 0},
 		{realworld.ProfilePrivilegeRestricted, realworld.PostureLimitedVisibility, 0},
+		{realworld.ProfileRealisticMessyHost, realworld.PostureSafe, 0},
 	}
 
 	for _, tc := range profiles {
@@ -194,4 +253,37 @@ func TestRealWorldEnvironmentProfiles(t *testing.T) {
 			}
 		})
 	}
+}
+
+// copyProfileTree preserves fixture layout without following symlinks or executing content.
+func copyProfileTree(src, dst string) error {
+	return filepath.WalkDir(src, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		dest := filepath.Join(dst, rel)
+		if entry.IsDir() {
+			return os.MkdirAll(dest, 0755)
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			return os.Symlink(target, dest)
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		data, err := safeopen.ReadFileReadOnly(path, 50<<20)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(dest, data, info.Mode().Perm())
+	})
 }

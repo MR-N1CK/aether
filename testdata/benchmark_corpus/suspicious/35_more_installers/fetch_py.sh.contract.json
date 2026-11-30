@@ -1,0 +1,16 @@
+{
+  "id": "SUSP-INST2-466",
+  "name": "Pipe-Executing Installer Variant",
+  "category": "SUSPICIOUS",
+  "subcategory": "35_more_installers",
+  "target_path": "fetch_py.sh",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "SUSPICIOUS",
+    "allowed_severities": [
+      "WARNING"
+    ],
+    "evidence_strength": "StrengthContextual",
+    "min_confidence": "MEDIUM"
+  }
+}

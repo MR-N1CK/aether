@@ -29,6 +29,9 @@ const (
 	DefaultScoreWorldWritableEtc      = 60 // WARNING
 	DefaultScoreSuspiciousPrivateKey  = 70 // WARNING
 	DefaultScoreTrojanedPackageBinary = 95 // ALERT
+	DefaultScoreFileCapVolatile       = 85 // ALERT (file capability on executable in volatile/world-writable dir)
+	DefaultScoreFileCapDangerous      = 70 // WARNING (dangerous file capability on unowned executable)
+	DefaultScoreFileCapPresent        = 35 // NOTICE (benign file capability on unowned executable)
 
 	// ELF dynamic-section hijack thresholds
 	DefaultScoreELFRPATHSystem = 90 // ALERT (RPATH/RUNPATH to volatile or world-writable dir on a system binary)
@@ -45,6 +48,7 @@ const (
 	DefaultScoreProcRootWritable     = 70 // WARNING
 	DefaultScoreProcRootNonRootOwner = 20 // NOTICE
 	DefaultScoreProcHiddenPID        = 85 // ALERT
+	DefaultScoreLocalIPCStdio        = 25 // NOTICE (stdio on Unix-domain socketpair: local IPC, not a reverse shell)
 	DefaultContainerScoreReduction   = 20 // Score reduction for container processes
 
 	// Default persistence hunting score thresholds
@@ -149,6 +153,31 @@ func DefaultWeakRules() []string {
 	}
 }
 
+// DefaultNeutralWarningRules returns warning-severity rules whose lone
+// presence must not force the scan verdict to SUSPICIOUS — the
+// configuration-deviation class (unowned third-party configs, stale
+// units/symlinks, missing targets). Strong warnings (execution, payload,
+// correlation rules) always escalate at the first hit.
+func DefaultNeutralWarningRules() []string {
+	return []string{
+		"Persistence_DBUS_Unowned_Service",
+		"Persistence_NM_Dispatcher_Unowned_Script",
+		"Persistence_DHCP_Hook_Unowned_Script",
+		"Persistence_Polkit_Unowned_Rule",
+		"Persistence_Firewall_Unowned_Config",
+		"Persistence_SSH_RC_Exec",
+		"Persistence_GRUB_Unowned_Script",
+		"Persistence_InitRAMFS_Unowned_Hook",
+		"Persistence_Systemd_Generator_Unowned",
+		"Persistence_Systemd_Recently_Modified",
+		"Persistence_System_Broken_Symlink",
+		"Persistence_Missing_Target_File",
+		"Persistence_Systemd_Unowned_Unit",
+		"Persistence_Systemd_Unowned_Socket",
+		"High_Entropy_Script",
+	}
+}
+
 // ValidModules defines the recognized hunting modules for --modules flag.
 var ValidModules = []string{
 	"filesystem",
@@ -157,6 +186,7 @@ var ValidModules = []string{
 	"users",
 	"network",
 	"kernel",
+	"container",
 }
 
 // ValidateModules validates that all specified module names are valid.
@@ -187,6 +217,8 @@ type Config struct {
 type ScanConfig struct {
 	Paths              []string `yaml:"paths"`
 	Root               string   `yaml:"root"`
+	KernelProcRoot     string   `yaml:"kernel_proc_root"`
+	KernelSysRoot      string   `yaml:"kernel_sys_root"`
 	ExplicitPaths      bool     `yaml:"-"` // Set to true when --path is explicitly provided by the user
 	Modules            []string `yaml:"modules"`
 	Excludes           []string `yaml:"excludes"`
@@ -215,6 +247,11 @@ type ScanConfig struct {
 	ScoreSuspiciousSUID        int `yaml:"score_suspicious_suid"`
 	ScoreWorldWritableEtc      int `yaml:"score_world_writable_etc"`
 	ScoreTrojanedPackageBinary int `yaml:"score_trojaned_package_binary"`
+
+	// File capability (setcap) detection scores
+	ScoreFileCapVolatile  int `yaml:"score_file_cap_volatile"`
+	ScoreFileCapDangerous int `yaml:"score_file_cap_dangerous"`
+	ScoreFileCapPresent   int `yaml:"score_file_cap_present"`
 
 	// ELF dynamic-section hijack scores
 	ScoreELFRPATHSystem int `yaml:"score_elf_rpath_system"`
@@ -268,6 +305,7 @@ type ScanConfig struct {
 	DemoRules                  bool          `yaml:"demo_rules"`
 	RulesDir                   string        `yaml:"rules_dir"`
 	FPFilterFiles              []string      `yaml:"fp_filter_files"` // false-positive filter YAML files (Loki-style rule+path suppressions)
+	Profile                    string        `yaml:"profile"`         // built-in FP waiver profile: "", "developer", "desktop", "server"
 	BaselineFile               string        `yaml:"baseline_file"`   // delta mode: classify findings against this baseline snapshot
 	BaselineOut                string        `yaml:"baseline_out"`    // write a baseline snapshot from this scan's findings
 	TrustRulesDir              bool          `yaml:"trust_rules_dir"`
@@ -283,6 +321,7 @@ type ScanConfig struct {
 	FileTimeout                time.Duration `yaml:"file_timeout"`
 	HashOversizeMax            int64         `yaml:"hash_oversize_max"`
 	WeakRules                  []string      `yaml:"weak_rules"`
+	NeutralWarningRules        []string      `yaml:"neutral_warning_rules"`
 }
 
 // LoggingConfig holds structured logging parameters.
@@ -362,6 +401,9 @@ func NewDefaultConfig() *Config {
 			ScoreSuspiciousSUID:           DefaultScoreSuspiciousSUID,
 			ScoreWorldWritableEtc:         DefaultScoreWorldWritableEtc,
 			ScoreTrojanedPackageBinary:    DefaultScoreTrojanedPackageBinary,
+			ScoreFileCapVolatile:          DefaultScoreFileCapVolatile,
+			ScoreFileCapDangerous:         DefaultScoreFileCapDangerous,
+			ScoreFileCapPresent:           DefaultScoreFileCapPresent,
 			ScoreELFRPATHSystem:           DefaultScoreELFRPATHSystem,
 			ScoreELFRPATHUser:             DefaultScoreELFRPATHUser,
 			ScoreProcDeletedExePkg:        DefaultScoreProcDeletedExePkg,
@@ -421,6 +463,7 @@ func NewDefaultConfig() *Config {
 			FileTimeout:                   DefaultFileTimeout,
 			HashOversizeMax:               DefaultHashOversizeMax,
 			WeakRules:                     append([]string{}, DefaultWeakRules()...),
+			NeutralWarningRules:           append([]string{}, DefaultNeutralWarningRules()...),
 		},
 		Logging: LoggingConfig{
 			Level:  "info",

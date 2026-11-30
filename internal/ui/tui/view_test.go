@@ -272,17 +272,23 @@ func TestRenderQuitConfirm_Content(t *testing.T) {
 	}
 }
 
-func TestView_ConfirmQuitReplacesDashboard(t *testing.T) {
+func TestView_ConfirmQuitOverlaysDashboard(t *testing.T) {
 	m := newFeedModel()
 	m.width, m.height = 120, 40
+	// Quit confirmation only occurs during a live scan: the base frame under
+	// the overlay is the dashboard, never the splash screen.
+	m.state = stateDashboard
 	m.confirmQuit = true
 
 	rendered := m.View()
 	if !strings.Contains(rendered, "SCAN IN PROGRESS") {
-		t.Error("expected confirm modal to replace dashboard view")
+		t.Error("expected quit confirm overlay to be present")
 	}
-	if strings.Contains(rendered, "Findings Feed") {
-		t.Error("dashboard must be hidden while the quit confirm modal is open")
+	// The overlay must PRESERVE scan context: the frame around the modal —
+	// brand header and telemetry band — stays visible instead of the whole
+	// dashboard being replaced by a single modal screen.
+	if !strings.Contains(rendered, "DEFENSIVE LINUX THREAT HUNTING ENGINE") {
+		t.Error("dashboard brand header must survive behind the quit confirm overlay")
 	}
 }
 
@@ -424,11 +430,26 @@ func TestRenderModuleMatrixPane(t *testing.T) {
 func TestRenderInspectorDock(t *testing.T) {
 	th := theme.NewTheme(true)
 
-	// Clean baseline dock
-	mClean := Model{theme: th}
+	// Dock with no module telemetry yet: must NOT claim a verdict the scan
+	// has not reached — the honest state is "awaiting telemetry".
+	mPending := Model{theme: th}
+	pendingDock := mPending.renderInspectorDock(nil, 120)
+	if !strings.Contains(pendingDock, "FORENSIC INSPECTOR DOCK") || !strings.Contains(pendingDock, "AWAITING TELEMETRY") {
+		t.Errorf("expected awaiting-telemetry dock before module completion, got: %s", pendingDock)
+	}
+
+	// Clean baseline dock: every registered module finished and nothing found
+	mClean := Model{
+		theme:       th,
+		moduleOrder: []string{"process", "persistence"},
+		activeModules: map[string]*ModuleStatus{
+			"process":     {Finished: true},
+			"persistence": {Finished: true},
+		},
+	}
 	cleanDock := mClean.renderInspectorDock(nil, 120)
 	if !strings.Contains(cleanDock, "FORENSIC INSPECTOR DOCK") || !strings.Contains(cleanDock, "SYSTEM BASELINE SECURE") {
-		t.Errorf("expected clean baseline dock, got: %s", cleanDock)
+		t.Errorf("expected clean baseline dock after module completion, got: %s", cleanDock)
 	}
 
 	// Threat finding dock with runbook

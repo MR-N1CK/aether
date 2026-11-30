@@ -61,7 +61,13 @@ func TestRealWorldScaleAndMemory(t *testing.T) {
 
 			t.Logf("Running scale benchmark with %d files...", tc.fileCount)
 
-			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			timeout := 90 * time.Second
+			if tc.fileCount >= 100000 {
+				// The 500 files/sec floor allows 200s of scan time at this size.
+				// Leave 50% headroom for fixture generation and runner variance.
+				timeout = 5 * time.Minute
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			defer cancel()
 
 			effectiveLimit := tc.maxMemMB
@@ -109,6 +115,10 @@ func TestRealWorldScaleAndMemory(t *testing.T) {
 			// 2. Benign synthetic scale hierarchy must produce 0 false alerts
 			if res.AlertsCount > 0 {
 				t.Errorf("scale hierarchy produced %d unexpected alerts", res.AlertsCount)
+			}
+			if !res.ThroughputTargetMet {
+				t.Errorf("throughput %.1f files/sec is below the configured floor of %.1f files/sec",
+					res.ThroughputFilesPerSec, benchCfg.MinThroughput)
 			}
 
 			// 3. Scan coverage verification: all generated files scanned

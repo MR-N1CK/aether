@@ -88,7 +88,43 @@ var (
 	ColorSafe    = lipgloss.Color(report.PaletteSafeHex)    // Mint Emerald
 	ColorWarning = lipgloss.Color(report.PaletteWarningHex) // Warm Amber
 	ColorAlert   = lipgloss.Color(report.PaletteAlertHex)   // Vivid Rose Crimson
+
+	// Deep-tinted severity surfaces: verdict banner and pill backgrounds are
+	// named tokens, not orphan hex literals scattered through style blocks.
+	ColorSurfaceSafe      = lipgloss.Color("#064E3B") // Deep emerald wash (safe / notice surface)
+	ColorSurfaceWarn      = lipgloss.Color("#451A03") // Deep amber wash (warning surface)
+	ColorSurfaceAlert     = lipgloss.Color("#7F1D1D") // Deep rose wash (compromised surface)
+	ColorSurfaceAlertDeep = lipgloss.Color("#450A0A") // Deep rose-black wash (alert pill surface)
+	ColorSurfaceInfo      = lipgloss.Color("#0C4A6E") // Deep slate-cyan wash (info pill surface)
+	ColorSurfaceMuted     = lipgloss.Color("#24334F") // Raised muted surface (inactive tabs / neutral pills)
+	ColorDivider          = lipgloss.Color("#334155") // Hairline divider ink
+	ColorTextInvert       = lipgloss.Color("#FFFFFF") // Inverted ink on strong fills
 )
+
+// Hex source strings for state-driven color interpolation (see BlendColor):
+// fades ease toward the void canvas, never toward black.
+const (
+	TextPrimHex  = "#F8FAFC"
+	BorderLitHex = "#38BDF8"
+	AccentHex    = "#0284C7"
+	ColorVoidHex = "#050811"
+)
+
+// BlendColor linearly interpolates two hex colors (t=0 -> from, t=1 -> to).
+// Shared by state-driven TUI fade transitions so every surface fades through
+// the same math as the Aurora gradient machinery.
+func BlendColor(fromHex, toHex string, t float64) lipgloss.Color {
+	fr, fg, fb := auroraRGB(fromHex)
+	tr, tg, tb := auroraRGB(toHex)
+	if t < 0 {
+		t = 0
+	}
+	if t > 1 {
+		t = 1
+	}
+	return lipgloss.Color(fmt.Sprintf("#%02x%02x%02x",
+		int(fr+t*(tr-fr)), int(fg+t*(tg-fg)), int(fb+t*(tb-fb))))
+}
 
 // Theme encapsulates styling configurations respecting terminal capabilities and NO_COLOR.
 type Theme struct {
@@ -158,19 +194,21 @@ type Theme struct {
 	Divider     lipgloss.Style
 
 	// Flight Deck & Inspector styles
-	FlightDeckLeftPane  lipgloss.Style
-	FlightDeckRightPane lipgloss.Style
-	InspectorBox        lipgloss.Style
-	InspectorTitle      lipgloss.Style
-	InspectorTarget     lipgloss.Style
-	InspectorHash       lipgloss.Style
-	InspectorCmd        lipgloss.Style
-	ModuleRowRunning    lipgloss.Style
-	ModuleRowDone       lipgloss.Style
-	ModuleRowPending    lipgloss.Style
-	TabBadgeActive      lipgloss.Style
-	TabBadgeInactive    lipgloss.Style
-	ActiveRail          lipgloss.Style
+	FlightDeckLeftPane        lipgloss.Style
+	FlightDeckLeftPaneActive  lipgloss.Style
+	FlightDeckRightPane       lipgloss.Style
+	FlightDeckRightPaneActive lipgloss.Style
+	InspectorBox              lipgloss.Style
+	InspectorTitle            lipgloss.Style
+	InspectorTarget           lipgloss.Style
+	InspectorHash             lipgloss.Style
+	InspectorCmd              lipgloss.Style
+	ModuleRowRunning          lipgloss.Style
+	ModuleRowDone             lipgloss.Style
+	ModuleRowPending          lipgloss.Style
+	TabBadgeActive            lipgloss.Style
+	TabBadgeInactive          lipgloss.Style
+	ActiveRail                lipgloss.Style
 }
 
 // DetectNoColor returns true if NO_COLOR environment variable is set per no-color.org.
@@ -259,6 +297,13 @@ func NewTheme(noColor bool, ascii ...bool) *Theme {
 		t.TabBadgeActive = lipgloss.NewStyle().Bold(true)
 		t.TabBadgeInactive = lipgloss.NewStyle()
 		t.ActiveRail = lipgloss.NewStyle().Bold(true)
+
+		// Flight Deck panes: monochrome twin of the elevated carded surfaces —
+		// the active pane is distinguished by bold border ink instead of color.
+		t.FlightDeckLeftPane = lipgloss.NewStyle().Border(border).Padding(1, 2)
+		t.FlightDeckLeftPaneActive = lipgloss.NewStyle().Border(border).Bold(true).Padding(1, 2)
+		t.FlightDeckRightPane = lipgloss.NewStyle().Border(border).Padding(1, 2)
+		t.FlightDeckRightPaneActive = lipgloss.NewStyle().Border(border).Bold(true).Padding(1, 2)
 		return t
 	}
 
@@ -358,7 +403,7 @@ func NewTheme(noColor bool, ascii ...bool) *Theme {
 		Border(border).
 		BorderForeground(ColorNotice).
 		Foreground(ColorNotice).
-		Background(lipgloss.Color("#064E3B")).
+		Background(ColorSurfaceSafe).
 		Padding(1, 2)
 
 	t.VerdictSuspicious = lipgloss.NewStyle().
@@ -366,15 +411,15 @@ func NewTheme(noColor bool, ascii ...bool) *Theme {
 		Border(border).
 		BorderForeground(ColorWarning).
 		Foreground(ColorWarning).
-		Background(lipgloss.Color("#451A03")).
+		Background(ColorSurfaceWarn).
 		Padding(1, 2)
 
 	t.VerdictCompromised = lipgloss.NewStyle().
 		Bold(true).
 		Border(border).
 		BorderForeground(ColorAlert).
-		Foreground(lipgloss.Color("#FFFFFF")).
-		Background(lipgloss.Color("#7F1D1D")).
+		Foreground(ColorTextInvert).
+		Background(ColorSurfaceAlert).
 		Padding(1, 2)
 
 	t.BadgeInfo = lipgloss.NewStyle().
@@ -442,7 +487,7 @@ func NewTheme(noColor bool, ascii ...bool) *Theme {
 
 	t.TabInactive = lipgloss.NewStyle().
 		Foreground(ColorTextMute).
-		Background(lipgloss.Color("#24334F")).
+		Background(ColorSurfaceMuted).
 		Padding(0, 1)
 
 	t.ToastBox = lipgloss.NewStyle().
@@ -462,31 +507,31 @@ func NewTheme(noColor bool, ascii ...bool) *Theme {
 	t.PillAlert = lipgloss.NewStyle().
 		Bold(true).
 		Foreground(ColorAlert).
-		Background(lipgloss.Color("#450A0A")).
+		Background(ColorSurfaceAlertDeep).
 		Padding(0, 1)
 
 	t.PillWarn = lipgloss.NewStyle().
 		Bold(true).
 		Foreground(ColorWarning).
-		Background(lipgloss.Color("#451A03")).
+		Background(ColorSurfaceWarn).
 		Padding(0, 1)
 
 	t.PillNotice = lipgloss.NewStyle().
 		Bold(true).
 		Foreground(ColorNotice).
-		Background(lipgloss.Color("#064E3B")).
+		Background(ColorSurfaceSafe).
 		Padding(0, 1)
 
 	t.PillInfo = lipgloss.NewStyle().
 		Bold(true).
 		Foreground(ColorInfo).
-		Background(lipgloss.Color("#0C4A6E")).
+		Background(ColorSurfaceInfo).
 		Padding(0, 1)
 
 	t.PillNeutral = lipgloss.NewStyle().
 		Bold(true).
 		Foreground(ColorTextPrim).
-		Background(lipgloss.Color("#24334F")).
+		Background(ColorSurfaceMuted).
 		Padding(0, 1)
 
 	t.PillKey = lipgloss.NewStyle().
@@ -498,14 +543,33 @@ func NewTheme(noColor bool, ascii ...bool) *Theme {
 		Foreground(ColorCyan)
 
 	t.Divider = lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#334155"))
+		Foreground(ColorDivider)
 
+	// Flight Deck panes: fully-carded elevated Tier-1 surfaces. The ACTIVE
+	// pane carries the luminous cyan border — attention follows signal, and
+	// the flagship layout never renders uncarded text.
 	t.FlightDeckLeftPane = lipgloss.NewStyle().
-		Border(lipgloss.NormalBorder(), false, true, false, false).
+		Border(border).
 		BorderForeground(ColorBorder).
+		Background(ColorSurface).
+		Padding(1, 2)
+
+	t.FlightDeckLeftPaneActive = lipgloss.NewStyle().
+		Border(border).
+		BorderForeground(ColorBorderLit).
+		Background(ColorSurface).
 		Padding(1, 2)
 
 	t.FlightDeckRightPane = lipgloss.NewStyle().
+		Border(border).
+		BorderForeground(ColorBorder).
+		Background(ColorSurface).
+		Padding(1, 2)
+
+	t.FlightDeckRightPaneActive = lipgloss.NewStyle().
+		Border(border).
+		BorderForeground(ColorBorderLit).
+		Background(ColorSurface).
 		Padding(1, 2)
 
 	t.InspectorBox = lipgloss.NewStyle().
@@ -528,7 +592,7 @@ func NewTheme(noColor bool, ascii ...bool) *Theme {
 	t.InspectorCmd = lipgloss.NewStyle().
 		Bold(true).
 		Foreground(ColorNotice).
-		Background(lipgloss.Color("#064E3B")).
+		Background(ColorSurfaceSafe).
 		Padding(0, 1)
 
 	t.ModuleRowRunning = lipgloss.NewStyle().
@@ -543,13 +607,13 @@ func NewTheme(noColor bool, ascii ...bool) *Theme {
 
 	t.TabBadgeActive = lipgloss.NewStyle().
 		Bold(true).
-		Foreground(lipgloss.Color("#FFFFFF")).
+		Foreground(ColorTextInvert).
 		Background(ColorAccent).
 		Padding(0, 1)
 
 	t.TabBadgeInactive = lipgloss.NewStyle().
 		Foreground(ColorTextMute).
-		Background(lipgloss.Color("#24334F")).
+		Background(ColorSurfaceMuted).
 		Padding(0, 1)
 
 	return t
@@ -610,11 +674,13 @@ func RenderFractionalBar(width int, ratio float64, filledStyle, emptyStyle lipgl
 }
 
 // SeverityBadge renders a styled badge with distinct colorblind textual markers for the given severity.
+// Legacy severity names fold through report.CanonicalSeverity so every
+// surface renders the same badge for the same label.
 func (t *Theme) SeverityBadge(sev report.Severity) string {
 	var s lipgloss.Style
 	var label string
 
-	switch sev {
+	switch report.CanonicalSeverity(sev) {
 	case report.SeverityAlert:
 		s = t.BadgeAlert
 		label = "! ALERT"
@@ -624,12 +690,9 @@ func (t *Theme) SeverityBadge(sev report.Severity) string {
 	case report.SeverityNotice:
 		s = t.BadgeNotice
 		label = "* NOTE "
-	case report.SeverityInfo:
-		s = t.BadgeInfo
-		label = "i INFO "
 	default:
 		s = t.BadgeInfo
-		label = string(sev)
+		label = "i INFO "
 	}
 
 	return s.Render(fmt.Sprintf("[%s]", label))
@@ -637,7 +700,7 @@ func (t *Theme) SeverityBadge(sev report.Severity) string {
 
 // SeverityStyle returns the appropriate styling for a given severity.
 func (t *Theme) SeverityStyle(sev report.Severity) lipgloss.Style {
-	switch sev {
+	switch report.CanonicalSeverity(sev) {
 	case report.SeverityAlert:
 		return t.BadgeAlert
 	case report.SeverityWarning:
@@ -656,14 +719,14 @@ func (t *Theme) PillBadge(label string, sev report.Severity) string {
 	}
 
 	var bg, fg lipgloss.Color
-	switch sev {
-	case report.SeverityAlert, report.SeverityCritical:
+	switch report.CanonicalSeverity(sev) {
+	case report.SeverityAlert:
 		bg = ColorAlert
 		fg = lipgloss.Color("#FFFFFF")
-	case report.SeverityWarning, report.SeverityHigh:
+	case report.SeverityWarning:
 		bg = ColorWarning
 		fg = lipgloss.Color("#000000")
-	case report.SeverityNotice, report.SeverityMedium:
+	case report.SeverityNotice:
 		bg = ColorNotice
 		fg = lipgloss.Color("#000000")
 	default:

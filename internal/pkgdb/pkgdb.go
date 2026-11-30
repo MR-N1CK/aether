@@ -45,6 +45,17 @@ type DB struct {
 	ownerMap        map[string]string // normalized path -> package name
 	digestMap       map[string]string // normalized path -> expected md5 hash
 	digestSHA256Map map[string]string // normalized path -> expected sha256 hash (RPM)
+	digestEntries   int               // total stored digest entries (both maps, incl. aliases)
+
+	// Lazy per-package digest fallback (dpkg): non-resident package paths
+	// (/usr/share scripts and data) are verified on demand against the owning
+	// package's .md5sums file, so broad tree coverage costs no resident memory
+	// on distributions whose package databases index hundreds of thousands of
+	// files. Guarded by lazyMu — VerifyDigest runs on scanner worker goroutines.
+	dpkgInfoDir    string
+	lazyMu         sync.Mutex
+	lazyDigests    map[string]map[string]string
+	lazyDigestPkgs int
 }
 
 // New creates a new PackageDB rooted at rootFS (empty string for system root "/").
@@ -54,6 +65,7 @@ func New(rootFS string) *DB {
 		ownerMap:        make(map[string]string),
 		digestMap:       make(map[string]string),
 		digestSHA256Map: make(map[string]string),
+		lazyDigests:     make(map[string]map[string]string),
 	}
 }
 
@@ -102,6 +114,133 @@ func isSystemBinaryPath(norm string) bool {
 		strings.HasPrefix(norm, "/usr/libexec/") ||
 		strings.HasPrefix(norm, "/lib/") ||
 		strings.HasPrefix(norm, "/lib64/")
+}
+
+// maxDigestEntries caps total stored package digest entries (both maps,
+// including cleaned-path aliases) to bound memory on very large package
+// databases — a full desktop distro lists millions of files.
+const maxDigestEntries = 400000
+
+// ShouldStoreDigest decides whether a package-listed path's recorded digest is
+// retained in the resident maps for trojan verification: the classic system
+// binary paths (pre-existing behavior) plus /boot (kernel images and initramfs
+// — CheckTrojanedPackageBinary already covers that directory, previously
+// pointlessly since no digest was ever stored for it; the set is small and
+// high-value). Broader non-binary coverage — /usr/share package scripts and
+// data — is handled by the lazy per-package digest fallback in VerifyDigest,
+// which adds zero resident cost on distributions whose share trees index
+// hundreds of thousands of files. /etc is deliberately NOT digest-checked:
+// admin-edited conffiles are expected on every managed system and would turn
+// each customized config into a false alert.
+func ShouldStoreDigest(norm string) bool {
+	if isSystemBinaryPath(norm) {
+		return true
+	}
+	return strings.HasPrefix(norm, "/boot/")
+}
+
+// maxLazyDigestPackages caps the on-demand digest cache. Typical scans touch
+// far fewer /usr/share packages; beyond the cap lookups still resolve but skip
+// caching, keeping the resident cost bounded.
+const maxLazyDigestPackages = 128
+
+// lazyPackageDigest resolves a path's recorded md5 by loading the owning
+// package's /var/lib/dpkg/info/<pkg>.md5sums file on demand. Results are cached
+// per package under lazyMu. Only paths outside the resident digest classes
+// reach this (see ShouldStoreDigest). Diverted paths are handled by the
+// resident owner/digest maps only.
+func (d *DB) lazyPackageDigest(norm string) (string, bool) {
+	pkg, owned := d.ownerMap[norm]
+	if !owned || pkg == "" || d.dpkgInfoDir == "" {
+		return "", false
+	}
+
+	d.lazyMu.Lock()
+	defer d.lazyMu.Unlock()
+
+	if cache, seen := d.lazyDigests[pkg]; seen {
+		digest, ok := cache[norm]
+		return digest, ok
+	}
+	if d.lazyDigestPkgs >= maxLazyDigestPackages {
+		// Cache budget exhausted: resolve this single lookup without caching.
+		entry, ok := d.readPackageDigestEntry(pkg, norm)
+		return entry, ok
+	}
+
+	byPath, ok := d.readPackageDigestFile(pkg)
+	if !ok {
+		d.lazyDigests[pkg] = map[string]string{} // remember the negative result
+		d.lazyDigestPkgs++
+		return "", false
+	}
+	d.lazyDigests[pkg] = byPath
+	d.lazyDigestPkgs++
+	digest, ok := byPath[norm]
+	return digest, ok
+}
+
+// readPackageDigestFile parses <dpkgInfoDir>/<pkg>.md5sums into a
+// path -> digest map. Forensic-safe open via safeopen (O_NOFOLLOW/O_NOATIME).
+func (d *DB) readPackageDigestFile(pkg string) (map[string]string, bool) {
+	f, err := safeopen.OpenReadOnly(filepath.Join(d.dpkgInfoDir, pkg+".md5sums"))
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+
+	byPath := make(map[string]string)
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if len(line) < 35 {
+			continue
+		}
+		parts := strings.Fields(line)
+		if len(parts) < 2 || len(parts[0]) != 32 {
+			continue
+		}
+		relPath := parts[1]
+		if !strings.HasPrefix(relPath, "/") {
+			relPath = "/" + relPath
+		}
+		byPath[NormalizePath(relPath)] = strings.ToLower(parts[0])
+	}
+	if len(byPath) == 0 {
+		return nil, false
+	}
+	return byPath, true
+}
+
+// readPackageDigestEntry resolves a single path without caching (used once the
+// lazy cache budget is exhausted).
+func (d *DB) readPackageDigestEntry(pkg, norm string) (string, bool) {
+	byPath, ok := d.readPackageDigestFile(pkg)
+	if !ok {
+		return "", false
+	}
+	digest, ok := byPath[norm]
+	return digest, ok
+}
+
+// storeDigest records a digest entry under the bounded entry budget. Cleaned
+// (pre-merged-/usr) aliases count against the cap so map size stays strictly
+// bounded. Returns false when the budget is exhausted.
+func (d *DB) storeDigest(m map[string]string, norm, cleaned, digest string) bool {
+	n := 1
+	if cleaned != norm {
+		n = 2
+	}
+	if d.digestEntries+n > maxDigestEntries {
+		return false
+	}
+	m[norm] = digest
+	if cleaned != norm {
+		m[cleaned] = digest
+	}
+	d.digestEntries += n
+	return true
 }
 
 // resolve translates a virtual absolute path to the corresponding path under rootFS.
@@ -162,6 +301,7 @@ func (d *DB) init() {
 
 // loadDpkg parses Debian/Ubuntu .list files and diversions.
 func (d *DB) loadDpkg(dpkgInfoDir string) {
+	d.dpkgInfoDir = dpkgInfoDir
 	entries, err := os.ReadDir(dpkgInfoDir)
 	if err != nil {
 		d.available = false
@@ -221,13 +361,10 @@ func (d *DB) loadDpkg(dpkgInfoDir string) {
 						relPath = "/" + relPath
 					}
 					norm := NormalizePath(relPath)
-					if isSystemBinaryPath(norm) {
+					if ShouldStoreDigest(norm) {
 						md5Hash := strings.ToLower(parts[0])
-						d.digestMap[norm] = md5Hash
 						cleaned := filepath.Clean(relPath)
-						if cleaned != norm {
-							d.digestMap[cleaned] = md5Hash
-						}
+						d.storeDigest(d.digestMap, norm, cleaned, md5Hash)
 					}
 				}
 			}
@@ -535,12 +672,14 @@ func convertRpmPackages(pkgs []*rpmdb.PackageInfo) []rpmPkg {
 
 // buildRpmMaps inserts RPM file ownership (dual-key: normalized + cleaned)
 // and digests. Digests are stored per algorithm — MD5 into the dpkg-shared
-// digestMap, SHA-256 into digestSHA256Map — and filtered to system binary
-// paths so huge packages (kernel, glibc) keep memory bounded.
+// digestMap, SHA-256 into digestSHA256Map — filtered by ShouldStoreDigest
+// (system binaries, /boot, /usr/share minus bulk content trees) and capped at
+// maxDigestEntries so huge packages (kernel, glibc) keep memory bounded.
 func buildRpmMaps(pkgs []rpmPkg) (owner, md5s, sha256s map[string]string) {
 	owner = make(map[string]string)
 	md5s = make(map[string]string)
 	sha256s = make(map[string]string)
+	storedDigests := 0
 
 	for _, pkg := range pkgs {
 		for _, f := range pkg.files {
@@ -553,13 +692,21 @@ func buildRpmMaps(pkgs []rpmPkg) (owner, md5s, sha256s map[string]string) {
 			if cleaned != norm {
 				owner[cleaned] = pkg.name
 			}
-			if !isSystemBinaryPath(norm) {
+			if !ShouldStoreDigest(norm) {
 				continue
 			}
 			digest := strings.ToLower(strings.TrimSpace(f.digest))
 			if digest == "" {
 				continue
 			}
+			n := 1
+			if cleaned != norm {
+				n = 2
+			}
+			if storedDigests+n > maxDigestEntries {
+				continue
+			}
+			storedDigests += n
 			switch f.digestAlgo {
 			case rpmdb.PGPHASHALGO_MD5:
 				md5s[norm] = digest
@@ -623,6 +770,12 @@ func (d *DB) VerifyDigest(path string, actualMD5 string) (bool, string, bool) {
 	if !ok {
 		cleaned := filepath.Clean(path)
 		expected, ok = d.digestMap[cleaned]
+	}
+	if !ok && strings.HasPrefix(norm, "/usr/share/") {
+		// Non-resident package path: consult the owning package's recorded
+		// digest on demand (lazy per-package md5sums load — no resident
+		// whole-distro map, see ShouldStoreDigest).
+		expected, ok = d.lazyPackageDigest(norm)
 	}
 	if !ok {
 		return true, "", false

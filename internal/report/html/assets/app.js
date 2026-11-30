@@ -453,6 +453,19 @@
     updateSortIndicators();
   }
 
+  var tableRenderPending = false;
+  function scheduleTableRender() {
+    // 150ms trailing debounce for the free-text search: with up to 5,000
+    // findings, rebuilding every row on each keystroke janks typing. Sort
+    // clicks, pills, selects, and chip clicks render immediately.
+    if (tableRenderPending) return;
+    tableRenderPending = true;
+    setTimeout(function() {
+      tableRenderPending = false;
+      renderTable();
+    }, 150);
+  }
+
   function renderTable() {
     clearChildren(tbody);
 
@@ -553,6 +566,11 @@
         currentFilteredIndex = idx;
         renderDrawerFinding(f);
         openDrawer();
+        // Deep link: the drawer state is reflected in the URL so a dossier
+        // can be shared/bookmarked and browser back closes it.
+        if (f.path) {
+          try { history.replaceState(null, '', '#finding-' + encodeURIComponent(f.path)); } catch (e) { /* noop */ }
+        }
       }
 
       tr.addEventListener('click', onRowSelect);
@@ -748,6 +766,17 @@
       evidCard.appendChild(metaField);
     }
 
+    if (f.members && f.members.length > 0) {
+      var membersField = el('div', 'drawer-field');
+      membersField.appendChild(el('span', 'drawer-field-label', 'Individual Member Evidence'));
+      f.members.forEach(function(member) {
+        var details = el('details', 'drawer-field');
+        details.appendChild(el('summary', '', member.path || 'Inspected member'));
+        details.appendChild(el('pre', 'code-block', JSON.stringify(member, null, 2)));
+        membersField.appendChild(details);
+      });
+      evidCard.appendChild(membersField);
+    }
     drawerBody.appendChild(evidCard);
 
     // 3. MITRE ATT&CK Mapping Card
@@ -915,7 +944,7 @@
   if (searchInput) {
     searchInput.addEventListener('input', function() {
       currentSearch = (searchInput.value || '').trim();
-      renderTable();
+      scheduleTableRender();
     });
   }
 
@@ -938,6 +967,87 @@
       renderTable();
     });
   });
+
+  // ATT&CK coverage metric: distinct techniques observed vs the rendered
+  // matrix, injected into the matrix header.
+  (function buildAttackCoverage() {
+    var chips = document.querySelectorAll('.btn-tech-chip');
+    if (!chips.length) return;
+    var tactics = {};
+    chips.forEach(function(c) {
+      var tactic = c.getAttribute('data-tactic') || '';
+      if (tactic) tactics[tactic] = true;
+    });
+    var head = document.querySelector('.mitre-matrix-header');
+    if (!head) return;
+    var pill = document.createElement('div');
+    pill.className = 'attack-coverage';
+    pill.textContent = 'COVERAGE: ' + chips.length + ' techniques across ' +
+      Object.keys(tactics).length + ' tactics';
+    head.appendChild(pill);
+  })();
+
+  // Per-module timing bars: parse the duration breakdown values ("1.2s",
+  // "850ms", "2m5s") and render a proportional bar behind each label.
+  function parseDurationMs(text) {
+    var m = String(text || '').match(/^(?:(\d+)m\s*)?(?:(\d+(?:\.\d+)?)s)?(?:(\d+)ms)?$/);
+    if (!m) return null;
+    var ms = 0;
+    if (m[1]) ms += parseInt(m[1], 10) * 60000;
+    if (m[2]) ms += parseFloat(m[2], 10) * 1000;
+    if (m[3]) ms += parseInt(m[3], 10);
+    return ms > 0 ? ms : null;
+  }
+  (function buildTimingBars() {
+    var grid = document.querySelector('.posture-timing .timing-grid');
+    if (!grid) return;
+    var items = grid.querySelectorAll('.timing-item');
+    var maxMs = 0, values = [];
+    for (var i = 0; i < items.length; i++) {
+      var val = items[i].querySelector('.timing-val');
+      var ms = parseDurationMs(val ? val.textContent : '');
+      values.push(ms);
+      if (ms && ms > maxMs) maxMs = ms;
+    }
+    if (!maxMs) return;
+    for (var j = 0; j < items.length; j++) {
+      var pct = values[j] ? Math.round((values[j] / maxMs) * 100) : 0;
+      var bar = document.createElement('div');
+      bar.className = 'timing-bar';
+      bar.style.width = Math.max(pct, 2) + '%';
+      items[j].appendChild(bar);
+    }
+  })();
+
+  // Deep-link handling: #finding-<encoded path> opens that dossier directly
+  // (shareable/bookmarkable) and browser-back closes it via hashchange.
+  function openFindingFromHash() {
+    var h = location.hash || '';
+    if (h.indexOf('#finding-') !== 0) return;
+    var path;
+    try { path = decodeURIComponent(h.slice('#finding-'.length)); } catch (e) { return; }
+    for (var i = 0; i < allFindings.length; i++) {
+      if (allFindings[i].path === path) {
+        activeRow = null;
+        currentFilteredIndex = i;
+        renderDrawerFinding(allFindings[i]);
+        openDrawer();
+        return;
+      }
+    }
+  }
+  window.addEventListener('hashchange', openFindingFromHash);
+  openFindingFromHash();
+
+  // Spotlight cards: one delegated listener feeds --spot-x/--spot-y to the
+  // hovered card's radial highlight (CSS renders it; no per-card listeners).
+  document.addEventListener('mousemove', function(e) {
+    var card = e.target && e.target.closest ? e.target.closest('.card') : null;
+    if (!card) return;
+    var rect = card.getBoundingClientRect();
+    card.style.setProperty('--spot-x', (e.clientX - rect.left) + 'px');
+    card.style.setProperty('--spot-y', (e.clientY - rect.top) + 'px');
+  }, { passive: true });
 
   // Initial table render
   bindSortableHeaders();
@@ -1132,10 +1242,10 @@
 
     function addNode(id, label, type, severity, queryTerm) {
       if (nodeMap[id]) return nodeMap[id];
-      var color = '#8b5cf6';
+      var color = getComputedStyle(document.documentElement).getPropertyValue('--accent-2').trim() || '#22d3ee';
       var r = 10;
       if (type === 'host') {
-        color = '#8b5cf6'; r = 16;
+        color = getComputedStyle(document.documentElement).getPropertyValue('--accent-2').trim() || '#22d3ee'; r = 16;
       } else if (type === 'process') {
         color = '#38bdf8'; r = 12;
       } else if (type === 'socket') {
@@ -1239,15 +1349,49 @@
     var hoveredNode = null;
     var pulseFrame = 0;
 
+    // Depth-of-field: BFS graph depth from the host node drives a restrained
+    // focus gradient — primary actors (host + direct children) stay crisp,
+    // distant satellites recede (dimmer labels, tighter halos).
+    var nodeDepth = {};
+    (function computeDepths() {
+      var adj = {};
+      links.forEach(function(l) {
+        (adj[l.source] = adj[l.source] || []).push(l.target);
+        (adj[l.target] = adj[l.target] || []).push(l.source);
+      });
+      var queue = ['host'];
+      nodeDepth['host'] = 0;
+      while (queue.length) {
+        var cur = queue.shift();
+        (adj[cur] || []).forEach(function(nb) {
+          if (nodeDepth[nb] === undefined) {
+            nodeDepth[nb] = nodeDepth[cur] + 1;
+            queue.push(nb);
+          }
+        });
+      }
+    })();
+
+    // Viewport transform: zoom (wheel) and pan (drag on empty space) act on
+    // a view matrix applied at render time only — physics keeps world coords.
+    var view = { x: 0, y: 0, s: 1 };
+
+    function screenToWorld(sx, sy) {
+      return { x: (sx - view.x) / view.s, y: (sy - view.y) / view.s };
+    }
+
     function renderGraph() {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       pulseFrame += 0.03;
+      ctx.save();
+      ctx.translate(view.x, view.y);
+      ctx.scale(view.s, view.s);
 
       if (totalChildren === 0) {
         ctx.fillStyle = '#10b981';
         ctx.font = 'bold 14px monospace';
         ctx.textAlign = 'center';
-        ctx.fillText('✔  CLEAN ENDPOINT — ZERO MALICIOUS TOPOLOGY RESIDUE DETECTED', canvas.width / 2, canvas.height / 2);
+        ctx.fillText('No related entities in this report — review inspection coverage', canvas.width / 2, canvas.height / 2);
         return;
       }
 
@@ -1259,8 +1403,10 @@
         ctx.beginPath();
         ctx.moveTo(s.x, s.y);
         ctx.lineTo(t.x, t.y);
-        ctx.strokeStyle = 'rgba(139, 92, 246, 0.22)';
-        ctx.lineWidth = 1.2;
+        var linkDepth = Math.min(nodeDepth[l.source] === undefined ? 2 : nodeDepth[l.source],
+                                 nodeDepth[l.target] === undefined ? 2 : nodeDepth[l.target]);
+        ctx.strokeStyle = linkDepth >= 2 ? 'rgba(34, 211, 238, 0.12)' : 'rgba(34, 211, 238, 0.20)';
+        ctx.lineWidth = linkDepth >= 2 ? 0.9 : 1.2;
         ctx.stroke();
 
         // Animated packet dot
@@ -1278,13 +1424,15 @@
         var isHovered = (hoveredNode && hoveredNode.id === n.id);
         var r = isHovered ? n.r + 4 : n.r;
 
-        // Outer Glow
-        var grad = ctx.createRadialGradient(n.x, n.y, r * 0.5, n.x, n.y, r * 2.2);
+        // Outer Glow — tighter and dimmer for depth >= 2 satellites
+        var depth = nodeDepth[n.id] === undefined ? 2 : nodeDepth[n.id];
+        var haloR = depth >= 2 ? r * 1.5 : r * 2.2;
+        var grad = ctx.createRadialGradient(n.x, n.y, r * 0.5, n.x, n.y, haloR);
         grad.addColorStop(0, n.color);
         grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
         ctx.fillStyle = grad;
         ctx.beginPath();
-        ctx.arc(n.x, n.y, r * 2.2, 0, 2 * Math.PI);
+        ctx.arc(n.x, n.y, haloR, 0, 2 * Math.PI);
         ctx.fill();
 
         // Node Body
@@ -1296,20 +1444,24 @@
         ctx.lineWidth = isHovered ? 2.5 : 1;
         ctx.stroke();
 
-        // Node Label
-        ctx.fillStyle = isHovered ? '#ffffff' : '#c7d2fe';
+        // Node Label — depth-of-field: distant satellites recede
+        ctx.fillStyle = isHovered ? '#ffffff' : (depth >= 2 ? 'rgba(199, 210, 254, 0.62)' : '#c7d2fe');
         ctx.font = (isHovered ? 'bold 11px' : '10px') + ' -apple-system, monospace';
         ctx.textAlign = 'center';
         var displayLbl = n.label.length > 20 ? n.label.slice(0, 18) + '…' : n.label;
         ctx.fillText(displayLbl, n.x, n.y + r + 13);
       });
 
+      ctx.restore();
       requestAnimationFrame(renderGraph);
     }
     requestAnimationFrame(renderGraph);
 
-    // Canvas Mouse Interaction
+    // Canvas Mouse Interaction (screen coords -> world coords via the view
+    // transform so hover/click stay correct at any zoom level)
     function getNodeAt(x, y) {
+      var w = screenToWorld(x, y);
+      x = w.x; y = w.y;
       for (var i = nodes.length - 1; i >= 0; i--) {
         var n = nodes[i];
         var dx = x - n.x;
@@ -1321,20 +1473,79 @@
       return null;
     }
 
+    var dragging = false;
+    var dragLast = null;
+
     canvas.addEventListener('mousemove', function(e) {
       var rect = canvas.getBoundingClientRect();
       var x = e.clientX - rect.left;
       var y = e.clientY - rect.top;
+      if (dragging) {
+        view.x += x - dragLast.x;
+        view.y += y - dragLast.y;
+        dragLast = { x: x, y: y };
+        canvas.style.cursor = 'grabbing';
+        return;
+      }
       hoveredNode = getNodeAt(x, y);
-      canvas.style.cursor = hoveredNode ? 'pointer' : 'crosshair';
+      canvas.style.cursor = hoveredNode ? 'pointer' : 'grab';
     });
+
+    canvas.addEventListener('mousedown', function(e) {
+      var rect = canvas.getBoundingClientRect();
+      var x = e.clientX - rect.left;
+      var y = e.clientY - rect.top;
+      if (!getNodeAt(x, y)) {
+        dragging = true;
+        dragLast = { x: x, y: y };
+      }
+    });
+
+    window.addEventListener('mouseup', function() {
+      dragging = false;
+    });
+
+    canvas.addEventListener('wheel', function(e) {
+      e.preventDefault();
+      var rect = canvas.getBoundingClientRect();
+      var mx = e.clientX - rect.left;
+      var my = e.clientY - rect.top;
+      var before = screenToWorld(mx, my);
+      var factor = e.deltaY < 0 ? 1.1 : 0.9;
+      var next = view.s * factor;
+      if (next < 0.4) next = 0.4;
+      if (next > 4) next = 4;
+      view.s = next;
+      // Keep the cursor anchored to the same world point while zooming.
+      view.x = mx - before.x * view.s;
+      view.y = my - before.y * view.s;
+    }, { passive: false });
 
     canvas.addEventListener('click', function(e) {
       var rect = canvas.getBoundingClientRect();
       var x = e.clientX - rect.left;
       var y = e.clientY - rect.top;
       var clicked = getNodeAt(x, y);
-      if (clicked && clicked.queryTerm && searchInput) {
+      if (!clicked) return;
+      // Drill-down: open the dossier drawer on the first finding matching
+      // the node's query term (path/rule match); fall back to filtering.
+      var match = null;
+      if (clicked.queryTerm) {
+        for (var fi = 0; fi < allFindings.length; fi++) {
+          var f = allFindings[fi];
+          if ((f.path && f.path.indexOf(clicked.queryTerm) !== -1) ||
+              (f.rule_name && f.rule_name === clicked.queryTerm)) {
+            match = f;
+            break;
+          }
+        }
+      }
+      if (match) {
+        renderDrawerFinding(match);
+        openDrawer();
+        return;
+      }
+      if (clicked.queryTerm && searchInput) {
         currentSearch = clicked.queryTerm;
         searchInput.value = clicked.queryTerm;
         renderTable();
@@ -1345,6 +1556,7 @@
 
     var resetBtn = document.getElementById('btn-graph-reset');
     if (resetBtn) {
+      view = { x: 0, y: 0, s: 1 };
       resetBtn.addEventListener('click', function() {
         cx = canvas.width / 2;
         cy = canvas.height / 2;

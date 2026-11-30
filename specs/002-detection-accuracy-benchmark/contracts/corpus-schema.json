@@ -47,6 +47,15 @@
     "package_name": {
       "type": "string"
     },
+    "package_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$",
+      "description": "Independent package reference digest; never generated from expected verdicts"
+    },
+    "inspection_error": {
+      "type": "string",
+      "description": "Explicit collector-error input for a simulated failed read"
+    },
     "expected": {
       "type": "object",
       "required": [

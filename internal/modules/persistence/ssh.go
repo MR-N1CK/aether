@@ -2,7 +2,6 @@ package persistence
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -106,7 +105,7 @@ func parsePasswd(rootFS string, cov *CheckCoverage) []passwdUser {
 	}
 
 	var users []passwdUser
-	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner := bufio.NewScanner(readTextForAudit(data))
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -240,7 +239,7 @@ func inspectAuthorizedKeys(virtPath string, user passwdUser, rootFS string, cfg 
 
 	var allTargets []string
 	hasKeys := false
-	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner := bufio.NewScanner(readTextForAudit(data))
 	lineNum := 0
 	for scanner.Scan() {
 		lineNum++
@@ -410,7 +409,7 @@ func inspectSSHDConfig(rootFS string, cfg *config.Config, cov *CheckCoverage, fi
 		}
 
 		var signals []*PersistenceSignal
-		scanner := bufio.NewScanner(bytes.NewReader(data))
+		scanner := bufio.NewScanner(readTextForAudit(data))
 		lineNum := 0
 		for scanner.Scan() {
 			lineNum++

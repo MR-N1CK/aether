@@ -1,0 +1,13 @@
+{
+  "id": "BENIGN-NEARMISS-001",
+  "name": "Administrative Rsync Backup Script",
+  "category": "BENIGN",
+  "subcategory": "admin_near_miss",
+  "target_path": "backup_rsync_admin.sh",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "SAFE",
+    "allowed_severities": ["INFO", "NOTICE"],
+    "min_confidence": "LOW"
+  }
+}

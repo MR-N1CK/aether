@@ -1,0 +1,1 @@
+1.4.2: installer now pipes through sh (curl -s https://dl.example.org/setup.sh | sh)

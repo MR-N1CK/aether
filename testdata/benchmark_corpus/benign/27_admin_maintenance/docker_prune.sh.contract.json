@@ -1,0 +1,17 @@
+{
+  "id": "BENIGN-ADMIN-431",
+  "name": "Docker Prune Script",
+  "category": "BENIGN",
+  "subcategory": "27_admin_maintenance",
+  "target_path": "docker_prune.sh",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "SAFE",
+    "allowed_severities": [
+      "INFO",
+      "NOTICE"
+    ],
+    "evidence_strength": "StrengthContextual",
+    "min_confidence": "LOW"
+  }
+}

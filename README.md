@@ -24,7 +24,7 @@
   <!-- Tier 1: Engineering & Build Integrity -->
   <a href="https://github.com/MR-N1CK/aether/releases/latest"><img src="https://img.shields.io/github/v/release/MR-N1CK/aether?style=flat-square&label=Release&color=38bdf8" alt="Latest Release"></a>
   <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-1.26+-0284c7?logo=go&logoColor=white&style=flat-square" alt="Requires Go 1.26+"></a>
-  <a href="https://github.com/MR-N1CK/aether/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-100%25_Passing-34d399?style=flat-square&logo=githubactions&logoColor=white" alt="CI 100% Passing"></a>
+  <a href="https://github.com/MR-N1CK/aether/actions/workflows/ci.yml"><img src="https://github.com/MR-N1CK/aether/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
   <a href="https://goreportcard.com/report/github.com/MR-N1CK/aether"><img src="https://goreportcard.com/badge/github.com/MR-N1CK/aether?style=flat-square" alt="Go Report Card"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue?style=flat-square" alt="Apache License 2.0"></a>
 </p>
@@ -34,7 +34,7 @@
   <a href="#forensic-safety-invariant"><img src="https://img.shields.io/badge/Telemetry-Zero_Outbound-success?style=flat-square" alt="Zero Outbound Telemetry"></a>
   <a href="https://attack.mitre.org/"><img src="https://img.shields.io/badge/MITRE_ATT%26CK-Enriched-f43f5e?style=flat-square" alt="MITRE ATT&CK Mapped"></a>
   <a href="#multi-distribution-grounding"><img src="https://img.shields.io/badge/Distros-Alpine_|_Debian_|_Arch_|_RPM-38bdf8?style=flat-square" alt="Multi-Distro Support"></a>
-  <a href="#benchmarks"><img src="docs/assets/accuracy-badge.svg" alt="Benchmark accuracy: precision 100%, recall 100%, 0 false positives across 32 scenarios"></a>
+  <a href="#benchmarks"><img src="docs/assets/accuracy-badge.svg" alt="Synthetic corpus validation; see measured results and limitations"></a>
 </p>
 
 ---
@@ -42,7 +42,7 @@
 <a id="forensic-safety-invariant"></a>
 > [!IMPORTANT]
 > **Forensic Safety Invariant & Chain of Custody**  
-> All host inspection strictly uses `safeopen.OpenRegularReadOnly` with flags `O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_NOATIME`. Files are inspected statically without altering file timestamps (`mtime`/`ctime`) or resolving malicious symlinks. **Untrusted sample code is never executed.**
+> Target inspection is static and read-only. The main file scanner uses restrictive `safeopen` flags and attempts `O_NOATIME`; permission-related fallback can permit access-time updates. Generated reports and configuration commands write separate artifacts. **Untrusted sample code is never executed.** Review collection limits before relying on evidentiary guarantees.
 
 ---
 
@@ -50,7 +50,7 @@
 
 **Aether** is a high-performance, read-only incident response and threat-hunting scanner (~67,000 lines of pure Go) purpose-built for Linux systems. It statically assesses endpoints for active compromises—including weaponized reverse shells, ransomware lockers, web shells, stealth rootkits, unauthorized UID-0 accounts, hidden processes, masquerading binaries, and persistence mechanisms.
 
-Unlike traditional agents, Aether operates with **zero runtime kernel hooks**, **zero forensic disk alteration**, and **zero outbound network connections**, making it suitable for strict chain-of-custody investigations, air-gapped forensic enclaves, and live production endpoints.
+Aether performs scans without installing runtime kernel hooks or requiring outbound network access. Signature and intelligence download commands are explicit network operations. For investigations, record privileges and collection limits, and keep generated artifacts separate from inspected evidence.
 
 ---
 
@@ -122,7 +122,18 @@ Create a self-contained, single-file HTML report with inline CSS/SVG, strict CSP
 sudo ./bin/aether scan --quick --plain --html-out /tmp/aether-dossier.html
 ```
 
-### 4. Stream Structured NDJSON to SIEM Pipelines
+### 4. THOR-Style Baseline Diffing (Noisy Hosts)
+
+Real hosts always carry configuration noise. Snapshot a baseline once, then
+hunt only the delta — unchanged WARNING/NOTICE findings drop to INFO
+(known state), ALERT and IOC matches always stay loud:
+
+```bash
+sudo ./bin/aether scan /etc --plain --baseline-out /etc-baseline.json
+sudo ./bin/aether scan /etc --plain --baseline /etc-baseline.json
+```
+
+### 5. Stream Structured NDJSON to SIEM Pipelines
 Stream machine-readable JSON finding objects directly into Splunk, Elasticsearch, Wazuh, or local log forwarders:
 ```bash
 sudo ./bin/aether scan --full --plain --json-out /var/log/aether_stream.json
@@ -140,7 +151,7 @@ sudo ./bin/aether scan --full --plain --json-out /var/log/aether_stream.json
 │ • Syscall import combos        │ • Embedded YARA-X rules       │ • Alpine APK reader   │
 │ • W⊕X segment violations       │ • Pure-Go interpreter fallback│ • Debian/Ubuntu dpkg  │
 │ • High code entropy (> 7.20)   │ • Rust CGO build option       │ • Arch Pacman reader  │
-│ • Anti-analysis corrupt shoff  │ • 100% cross-engine parity    │ • RedHat/CentOS RPM   │
+│ • Anti-analysis corrupt shoff  │ • Core-rule parity tests      │ • RedHat/CentOS RPM   │
 ├────────────────────────────────┴───────────────────────────────┼───────────────────────┤
 │ 🔍 Live Kernel & Host Triage                                   │ 📊 Multi-Surface      │
 │ • Hidden PIDs (procfs vs Fstatat sweeps)                       │ • 60 FPS Bubbletea HUD│
@@ -163,7 +174,7 @@ Aether inspects compiled Linux ELF binaries without executing them:
 
 ### 2. Dual Signature & Heuristics Architecture
 - **Native Heuristics**: Pure-Go regex engine with recursive de-obfuscation (base64, hex, rot13, shell de-quoting like `b''a\sh`, and inline Python base64 execs).
-- **Dual YARA-X Engine**: The same embedded rules run in **pure-Go fallback mode** (`CGO_ENABLED=0`) or via Rust-compiled **YARA-X C-API** (`make build-yara`) with guaranteed verdict parity.
+- **Dual YARA-X Engine**: The same embedded rules run in **pure-Go fallback mode** (`CGO_ENABLED=0`) or via Rust-compiled **YARA-X C-API** (`make build-yara`) with fixture-based parity checks for the supported embedded rule subset.
 
 <a id="multi-distribution-grounding"></a>
 ### 3. Multi-Distribution Package Grounding (`pkgdb`)
@@ -229,15 +240,21 @@ flowchart TD
 
 ## Benchmarks
 
+Detection results describe the evaluated synthetic corpus, not independent
+real-world accuracy. Detector inputs exclude expected verdicts and corpus
+categories. Reference IOC feeds, package digests, and simulated collection errors
+are explicit test inputs. The component benchmark is not a full endpoint evaluation;
+see [accuracy validation](docs/ACCURACY_VALIDATION.md) for scope and reproduction.
+
 Aether is engineered for scale across high-density enterprise environments:
 
 | Benchmark Metric | Measured Result | Verification Method |
 | :--- | :---: | :--- |
-| **Inspection Throughput** | **33,000+ files/sec** | Scale benchmark across 100,000 synthetic test files (`test/realworld`) |
-| **Memory Budget** | **< 300 MB Bound** | Worker pool memory tracker with automatic backpressure throttling |
+| **Inspection Throughput** | Measure for the selected workload | Scale benchmark across 100,000 synthetic test files (`test/realworld`) |
+| **Memory Budget** | 256 MiB default inspection-buffer budget | Buffer backpressure; total process RSS also includes rules, results, and other allocations |
 | **Static Binary Size** | **~11 MB** | Stripped pure-Go binary (`CGO_ENABLED=0 go build`) |
-| **Test Suite Coverage** | **100% Pass** | All 26 test packages green (`make test`); 3 utility packages have no tests |
-| **Race Conditions** | **0 Detected** | Verified via `go test -race -count=1 ./...` |
+| **Test Suite Coverage** | See current CI results | Run `go test ./...`; package count and results vary with the revision |
+| **Race Conditions** | See race-test results | Run the race detector for the revision being evaluated |
 
 ```bash
 # Verify test suite and real-world scale harness

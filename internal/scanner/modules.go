@@ -25,7 +25,11 @@ func buildDefaultModules(cfg *config.Config, rootFS string, iocEng ioc.Engine, b
 	persistMod := persistence.NewModuleWithRoot(rootFS, iocEng, bus, logger)
 	usersMod := users.NewModuleWithRoot(rootFS, iocEng, bus, logger)
 	netMod := network.NewModule(iocEng, bus, logger)
-	kernelMod := kernel.NewModuleWithRoots(rootFS, "", "", iocEng, bus, logger)
+	// Offline kernel reconciliation: --proc-root/--sys-root point the kernel
+	// checks at a bind-mounted suspect /proc and /sys (or a VM snapshot's
+	// mounted pseudofs) so hidden-LKM, kallsyms, taint, and eBPF checks run
+	// against cold mounts too.
+	kernelMod := kernel.NewModuleWithRoots(rootFS, cfg.Scan.KernelProcRoot, cfg.Scan.KernelSysRoot, iocEng, bus, logger)
 	containerMod := container.NewModuleWithRoots(rootFS, "", iocEng, bus, logger)
 
 	isCustom := cfg.Scan.ExplicitPaths || (len(cfg.Scan.Paths) > 0 && !slicesEqual(cfg.Scan.Paths, config.DefaultScanPaths()))
@@ -83,13 +87,13 @@ func (s *Scanner) runModules(ctx context.Context, moduleRep *busReporter, isOffl
 					Status:         status,
 				}
 				*modulesFinishedList = append(*modulesFinishedList, mf)
-				s.bus.Publish(mf)
+				s.bus.PublishContext(ctx, mf)
 				continue
 			}
 
 			modStart := time.Now()
 			s.logger.Debug("running hunting module", slog.String("module", mod.Name()))
-			s.bus.Publish(events.ModuleStarted{
+			s.bus.PublishContext(ctx, events.ModuleStarted{
 				Time:        modStart,
 				ModuleName:  mod.Name(),
 				Description: mod.Description(),
@@ -138,7 +142,7 @@ func (s *Scanner) runModules(ctx context.Context, moduleRep *busReporter, isOffl
 				Status:         status,
 			}
 			*modulesFinishedList = append(*modulesFinishedList, mf)
-			s.bus.Publish(mf)
+			s.bus.PublishContext(ctx, mf)
 		}
 	}
 	return nil

@@ -1,0 +1,16 @@
+{
+  "id": "MAL-ARC-411",
+  "name": "Tar.Gz Staging Python Shell",
+  "category": "MALICIOUS",
+  "subcategory": "16_archive_staged_payloads",
+  "target_path": "cleaner.tgz",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "MALICIOUS",
+    "allowed_severities": [
+      "ALERT"
+    ],
+    "evidence_strength": "StrengthDirect",
+    "min_confidence": "HIGH"
+  }
+}

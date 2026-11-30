@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"aether/internal/benchmark"
-	"aether/internal/config"
 )
 
 func TestBenchmarkPerformanceAndMemory(t *testing.T) {
@@ -17,7 +16,7 @@ func TestBenchmarkPerformanceAndMemory(t *testing.T) {
 		t.Fatalf("Failed to load corpus for performance test: %v", err)
 	}
 
-	cfg := config.NewDefaultConfig()
+	cfg := corpusConfig()
 	adapter := benchmark.NewEngineAdapter(cfg)
 	evaluator := benchmark.NewEvaluator()
 

@@ -2,9 +2,11 @@ package scanner_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"aether/internal/config"
 	"aether/internal/events"
@@ -15,6 +17,7 @@ import (
 
 type mockCorroborationYaraEngine struct {
 	ruleMatches []yara.RuleMatch
+	scanError   error
 }
 
 func (m *mockCorroborationYaraEngine) LoadRules(rulePaths []string) error { return nil }
@@ -33,9 +36,47 @@ type mockCorroborationYaraScanner struct {
 }
 
 func (s *mockCorroborationYaraScanner) Scan(target yara.ScanTarget) ([]yara.RuleMatch, error) {
-	return s.engine.ruleMatches, nil
+	return s.engine.ruleMatches, s.engine.scanError
 }
 func (s *mockCorroborationYaraScanner) Destroy() {}
+
+func TestSignatureErrorsAreRecordedAsPartialCoverage(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "artifact")
+	if err := os.WriteFile(path, []byte("ordinary input"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.NewDefaultConfig()
+	cfg.Scan.Root, cfg.Scan.Paths, cfg.Scan.ExplicitPaths, cfg.Scan.Threads = root, []string{path}, true, 1
+	bus := events.NewEventBus()
+	defer bus.Close()
+	sub := bus.Subscribe()
+	defer sub.Close()
+	finished := make(chan events.ScanFinished, 1)
+	go func() {
+		for ev := range sub.Events() {
+			if sf, ok := ev.(events.ScanFinished); ok {
+				finished <- sf
+				return
+			}
+		}
+	}()
+	engine := &mockCorroborationYaraEngine{scanError: errors.New("synthetic signature timeout")}
+	sc := scanner.NewScanner(cfg, bus, nil, nil, scanner.WithModules(nil), scanner.WithYARAEngine(engine))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := sc.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case sf := <-finished:
+		if !sf.Partial || sf.YARACoverage == nil || sf.YARACoverage.SkippedError == 0 {
+			t.Fatalf("signature error lost from coverage: %+v", sf)
+		}
+	case <-ctx.Done():
+		t.Fatal("no completion event")
+	}
+}
 
 func TestScanner_IntraFileDeduplication(t *testing.T) {
 	tmpDir := t.TempDir()

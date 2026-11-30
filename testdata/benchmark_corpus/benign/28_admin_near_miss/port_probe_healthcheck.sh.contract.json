@@ -1,0 +1,13 @@
+{
+  "id": "BENIGN-NEARMISS-003",
+  "name": "Netcat Probe Healthcheck",
+  "category": "BENIGN",
+  "subcategory": "admin_near_miss",
+  "target_path": "port_probe_healthcheck.sh",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "SAFE",
+    "allowed_severities": ["INFO", "NOTICE"],
+    "min_confidence": "LOW"
+  }
+}

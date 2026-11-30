@@ -27,12 +27,18 @@ func Run(ctx context.Context, cancel context.CancelFunc, sub *events.Subscriptio
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
 
 	// Handle parent context cancellation (e.g. SIGTERM)
+	uiDone := make(chan struct{})
+	defer close(uiDone)
 	go func() {
-		<-ctx.Done()
-		p.Quit()
+		select {
+		case <-ctx.Done():
+			p.Quit()
+		case <-uiDone:
+		}
 	}()
 
 	_, err := p.Run()
+	cancel()
 
 	// Explicit terminal sanity check upon return
 	fmt.Fprint(os.Stderr, "\033[?1049l\033[?25h")

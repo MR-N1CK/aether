@@ -210,6 +210,11 @@ type Progress struct {
 	Elapsed       time.Duration `json:"elapsed"`
 	ActiveModules []string      `json:"active_modules"`
 	ActivePaths   []string      `json:"active_paths,omitempty"`
+	// DiscoveredFiles is the number of regular files the filesystem walker
+	// has found so far (queued or inspected). It is always >= CurrentFiles
+	// while the walk is feeding and lets surfaces state an honest ETA —
+	// an estimate against discovered work, never a claimed total.
+	DiscoveredFiles int64 `json:"discovered_files,omitempty"`
 }
 
 func (e Progress) Type() EventType      { return TypeProgress }
@@ -240,6 +245,8 @@ type CoverageStats struct {
 	SkippedNotRegular   int64          `json:"skipped_not_regular"`
 	SkippedExcluded     int64          `json:"skipped_excluded"`
 	SkippedTimeout      int64          `json:"skipped_timeout"`
+	SkippedError        int64          `json:"skipped_error"`
+	ArchiveIncomplete   int64          `json:"archive_incomplete"`
 	HashedOversize      int64          `json:"hashed_oversize"`
 	Suppressed          int64          `json:"suppressed"`
 	Acknowledged        int64          `json:"acknowledged"`
@@ -250,7 +257,7 @@ type CoverageStats struct {
 
 // TotalSkipped returns the aggregate number of files skipped during scanning.
 func (s CoverageStats) TotalSkipped() int64 {
-	return s.SkippedOversize + s.SkippedPermission + s.SkippedVanished + s.SkippedNotRegular + s.SkippedExcluded + s.SkippedTimeout
+	return s.SkippedOversize + s.SkippedPermission + s.SkippedVanished + s.SkippedNotRegular + s.SkippedExcluded + s.SkippedTimeout + s.SkippedError
 }
 
 // TotalEligible returns the total count of eligible files encountered (scanned + skipped).
@@ -262,7 +269,7 @@ func (s CoverageStats) TotalEligible() int64 {
 func (s CoverageStats) CoveragePercentage() float64 {
 	total := s.TotalEligible()
 	if total <= 0 {
-		return 100.0
+		return 0.0
 	}
 	pct := (float64(s.FilesScanned) / float64(total)) * 100.0
 	if pct > 100.0 {
@@ -273,7 +280,7 @@ func (s CoverageStats) CoveragePercentage() float64 {
 
 // HasPartialCoverage returns true if any files were skipped during scanning.
 func (s CoverageStats) HasPartialCoverage() bool {
-	return s.TotalSkipped() > 0
+	return s.TotalSkipped() > 0 || s.HashedOversize > 0 || s.ArchiveIncomplete > 0
 }
 
 // ScanFinished indicates the completion of the entire hunt operation.
@@ -303,6 +310,7 @@ type ScanFinished struct {
 	YARAActive           bool                      `json:"yara_active"`
 	YARAStatus           string                    `json:"yara_status,omitempty"`
 	AcknowledgedWarnings []report.Finding          `json:"acknowledged_warnings,omitempty"`
+	Findings             []report.Finding          `json:"findings,omitempty"`
 }
 
 func (e ScanFinished) Type() EventType      { return TypeScanFinished }
@@ -323,6 +331,21 @@ func (e Error) Timestamp() time.Time { return e.Time }
 func (e Error) IsCritical() bool     { return true }
 
 // isWeakFinding checks if a finding matches any of the weak rules.
+// isNeutralWarning reports whether a warning-severity finding belongs to the
+// configuration-deviation class whose lone presence must not drive the scan
+// verdict to SUSPICIOUS (mirrors isWeakFinding semantics for notices).
+func isNeutralWarning(f *report.Finding, neutralRules []string) bool {
+	if len(neutralRules) == 0 || f == nil {
+		return false
+	}
+	for _, rule := range neutralRules {
+		if f.RuleName == rule {
+			return true
+		}
+	}
+	return false
+}
+
 func isWeakFinding(f report.Finding, weakRules []string) bool {
 	if len(weakRules) == 0 {
 		return false
@@ -370,6 +393,10 @@ func ComputeVerdict(findings []report.Finding, alerts, warnings, notices, notice
 	if len(weakRulesOpt) > 0 {
 		weakRules = weakRulesOpt[0]
 	}
+	var neutralRules []string
+	if len(weakRulesOpt) > 1 {
+		neutralRules = weakRulesOpt[1]
+	}
 
 	hasHighConfidence := false
 	var highConfidenceRule string
@@ -406,7 +433,32 @@ func ComputeVerdict(findings []report.Finding, alerts, warnings, notices, notice
 	}
 
 	if warnings > 0 {
-		return VerdictSuspicious, fmt.Sprintf("SUSPICIOUS: %d warnings, no high-confidence indicators", warnings)
+		// Class-aware posture: configuration-deviation warnings (unowned
+		// third-party configs, broken symlinks, stale units) are routine on
+		// real hosts and must not force the whole scan to SUSPICIOUS on
+		// their own — measured on a stock Kali host where 26 of 28 warnings
+		// were legitimate-software noise (2026-11-21). Strong warnings (any
+		// rule outside the neutral list) still escalate at the first hit.
+		strongWarnings := warnings
+		if len(neutralRules) > 0 && len(findings) > 0 {
+			neutral := 0
+			for i := range findings {
+				if findings[i].Severity == report.SeverityWarning && isNeutralWarning(&findings[i], neutralRules) {
+					neutral++
+				}
+			}
+			strongWarnings = warnings - neutral
+			if strongWarnings < 0 {
+				strongWarnings = 0
+			}
+		}
+		if strongWarnings > 0 {
+			return VerdictSuspicious, fmt.Sprintf("SUSPICIOUS: %d warnings (%d strong), no high-confidence indicators", warnings, strongWarnings)
+		}
+		if warnings >= noticesThreshold {
+			return VerdictSuspicious, fmt.Sprintf("SUSPICIOUS: %d contextual warnings accumulated", warnings)
+		}
+		return VerdictClean, fmt.Sprintf("CLEAN, %d contextual warnings to review", warnings)
 	}
 
 	nonWeakNotices := 0

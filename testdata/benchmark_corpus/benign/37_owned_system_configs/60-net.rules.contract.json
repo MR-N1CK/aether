@@ -1,0 +1,18 @@
+{
+  "id": "BENIGN-CFG2-471",
+  "name": "60-net.rules (package-owned)",
+  "category": "BENIGN",
+  "subcategory": "37_owned_system_configs",
+  "target_path": "60-net.rules",
+  "is_package_owned": true,
+  "expected": {
+    "verdict": "SAFE",
+    "allowed_severities": [
+      "INFO",
+      "NOTICE"
+    ],
+    "evidence_strength": "StrengthContextual",
+    "min_confidence": "LOW"
+  },
+  "package_name": "base-files"
+}

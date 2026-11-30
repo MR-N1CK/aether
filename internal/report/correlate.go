@@ -116,12 +116,15 @@ func CorrelateFindings(findings []Finding) []Finding {
 	if len(findings) == 0 {
 		return findings
 	}
-
 	idx := NewCorrelationIndex()
+	domainByFinding := make(map[*Finding]CorroboratingDomain, len(findings))
+	pathByFinding := make(map[*Finding]string, len(findings))
 
 	// 1. Populate Correlation Index
 	for i := range findings {
 		f := &findings[i]
+		domainByFinding[f] = DetermineFindingDomain(f)
+		pathByFinding[f] = NormalizeFindingPath(f.Path)
 
 		if isTriageDismissed(f) || isAggregateFinding(f) {
 			continue
@@ -133,7 +136,7 @@ func CorrelateFindings(findings []Finding) []Finding {
 		}
 
 		// Index by TargetPath & Path
-		normPath := NormalizeFindingPath(f.Path)
+		normPath := pathByFinding[f]
 		if normPath != "" && !strings.HasPrefix(normPath, "[") {
 			idx.PathToFindings[normPath] = append(idx.PathToFindings[normPath], f)
 		}
@@ -170,7 +173,6 @@ func CorrelateFindings(findings []Finding) []Finding {
 			idx.SocketToFindings[f.EvidenceRecord.SocketInfo] = append(idx.SocketToFindings[f.EvidenceRecord.SocketInfo], f)
 		}
 	}
-
 	// 2. Discover Cross-Domain Links
 	// Map from finding pointer to list of CorroboratingSignals
 	signalsMap := make(map[*Finding][]CorroboratingSignal)
@@ -184,21 +186,20 @@ func CorrelateFindings(findings []Finding) []Finding {
 		}
 		signalsMap[target] = append(signalsMap[target], sig)
 	}
-
 	for i := range findings {
 		f := &findings[i]
 		if isTriageDismissed(f) {
 			continue
 		}
-		domain := DetermineFindingDomain(f)
-		normPath := NormalizeFindingPath(f.Path)
+		domain := domainByFinding[f]
+		normPath := pathByFinding[f]
 
 		// Link Filesystem <-> Process
 		if domain == DomainFilesystem {
 			// Check if any running process matches this filesystem finding path
 			if procs, ok := idx.PathToFindings[normPath]; ok {
 				for _, pf := range procs {
-					if DetermineFindingDomain(pf) == DomainProcess {
+					if domainByFinding[pf] == DomainProcess {
 						pid := pf.Metadata["pid"]
 						if pid == nil && pf.EvidenceRecord != nil {
 							pid = pf.EvidenceRecord.PID
@@ -235,7 +236,7 @@ func CorrelateFindings(findings []Finding) []Finding {
 			if f.EvidenceRecord != nil && f.EvidenceRecord.SHA256 != "" {
 				if procs, ok := idx.HashToFindings[f.EvidenceRecord.SHA256]; ok {
 					for _, pf := range procs {
-						if DetermineFindingDomain(pf) == DomainProcess {
+						if domainByFinding[pf] == DomainProcess {
 							addSignal(f, CorroboratingSignal{
 								Domain:      DomainProcess,
 								RuleName:    pf.RuleName,
@@ -261,7 +262,7 @@ func CorrelateFindings(findings []Finding) []Finding {
 			if pid > 0 {
 				if netFindings, ok := idx.PIDToFindings[pid]; ok {
 					for _, nf := range netFindings {
-						if DetermineFindingDomain(nf) == DomainNetwork {
+						if domainByFinding[nf] == DomainNetwork {
 							sockInfo := ""
 							if nf.EvidenceRecord != nil {
 								sockInfo = nf.EvidenceRecord.SocketInfo
@@ -300,7 +301,7 @@ func CorrelateFindings(findings []Finding) []Finding {
 			// If persistence target references a known path
 			if related, ok := idx.PathToFindings[normPath]; ok {
 				for _, rf := range related {
-					rfDomain := DetermineFindingDomain(rf)
+					rfDomain := domainByFinding[rf]
 					if rfDomain != DomainPersistence {
 						targetRef := fmt.Sprintf("Persistence: %s", f.Path)
 						addSignal(rf, CorroboratingSignal{
@@ -324,19 +325,18 @@ func CorrelateFindings(findings []Finding) []Finding {
 			}
 		}
 	}
-
 	// 3. Multi-Hop Propagation: propagate Process -> Network signals to linked Filesystem findings
 	for i := range findings {
 		f := &findings[i]
 		if isTriageDismissed(f) {
 			continue
 		}
-		if DetermineFindingDomain(f) == DomainFilesystem {
+		if domainByFinding[f] == DomainFilesystem {
 			// If f is corroborated by Process P, copy P's Network and Persistence signals to f
-			normPath := NormalizeFindingPath(f.Path)
+			normPath := pathByFinding[f]
 			if procs, ok := idx.PathToFindings[normPath]; ok {
 				for _, pf := range procs {
-					if DetermineFindingDomain(pf) == DomainProcess {
+					if domainByFinding[pf] == DomainProcess {
 						if pSignals, ok := signalsMap[pf]; ok {
 							for _, ps := range pSignals {
 								if ps.Domain == DomainNetwork || ps.Domain == DomainPersistence {
@@ -349,7 +349,6 @@ func CorrelateFindings(findings []Finding) []Finding {
 			}
 		}
 	}
-
 	// 4. Multi-Vector Corroboration Evaluator & Verdict Elevation
 	for i := range findings {
 		f := &findings[i]
@@ -362,7 +361,7 @@ func CorrelateFindings(findings []Finding) []Finding {
 		}
 
 		// Collect unique domains
-		ownDomain := DetermineFindingDomain(f)
+		ownDomain := domainByFinding[f]
 		domainSet := make(map[CorroboratingDomain]bool)
 		domainSet[ownDomain] = true
 		for _, s := range signals {
@@ -418,6 +417,5 @@ func CorrelateFindings(findings []Finding) []Finding {
 			}
 		}
 	}
-
 	return findings
 }

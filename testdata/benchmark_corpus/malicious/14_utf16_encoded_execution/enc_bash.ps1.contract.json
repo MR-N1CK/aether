@@ -1,0 +1,16 @@
+{
+  "id": "MAL-U16-404",
+  "name": "UTF-16LE Encoded Stage",
+  "category": "MALICIOUS",
+  "subcategory": "14_utf16_encoded_execution",
+  "target_path": "enc_bash.ps1",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "MALICIOUS",
+    "allowed_severities": [
+      "ALERT"
+    ],
+    "evidence_strength": "StrengthDirect",
+    "min_confidence": "HIGH"
+  }
+}

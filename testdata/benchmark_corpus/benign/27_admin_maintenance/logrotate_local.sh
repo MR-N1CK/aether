@@ -1,0 +1,2 @@
+#!/bin/bash
+/usr/sbin/logrotate -f /etc/logrotate.conf

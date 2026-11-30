@@ -12,6 +12,7 @@ import (
 
 	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/bubbles/spinner"
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
@@ -106,7 +107,11 @@ type Model struct {
 	selectedIndex int
 	isFiltering   bool
 	filterQuery   string
-	sortBy        sortMode
+	// filterCursor is the caret position inside filterQuery (rune index).
+	// The filter is a real single-line editor: arrows/Ctrl+A/E move, Ctrl+U
+	// clears, Ctrl+W deletes the previous word (DESIGN.md §6).
+	filterCursor int
+	sortBy       sortMode
 
 	// Completion metrics
 	scanFinished bool
@@ -115,12 +120,19 @@ type Model struct {
 	// Enhanced UX & Animation state
 	smoothFilesScanned   float64
 	velocitySamples      []float64
+	discoveredFiles      int64          // walker-known files so far; basis for the ETA estimate
+	finishReveal         float64        // 0..1 eased reveal driving the verdict count-up
+	rowBirth             map[string]int // feedRowKey -> animFrame when the row first appeared (stagger reveal)
 	activeTab            int
 	dashboardTab         int
 	modalScrollY         int
 	showPalette          bool
 	paletteQuery         string
 	paletteSelectedIndex int
+	paletteInput         textinput.Model
+	expandedKey          string       // expanded feed row key ("rule|path"); "" = none
+	heatBuckets          []heatBucket // per-second finding density for the heat strip
+	tailMode             bool         // live tail: auto-follow the newest finding
 	confirmQuit          bool
 	toastMessage         string
 	toastUntil           time.Time
@@ -184,6 +196,7 @@ func NewModel(ctx context.Context, cancel context.CancelFunc, sub *events.Subscr
 		findings:        make([]report.Finding, 0),
 		visible:         make([]report.Finding, 0),
 		velocitySamples: make([]float64, 0, 24),
+		rowBirth:        make(map[string]int),
 		activeTab:       0,
 		dashboardTab:    0,
 		sortBy:          sortBySeverity,
@@ -269,6 +282,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.smoothFilesScanned = float64(m.filesScanned)
 		}
+		// Verdict count-up: when the scan finishes, the finished screen's
+		// severity counters ease from zero to their final values over ~600ms
+		// (DESIGN.md motion-draw). easeOutCubic keeps the settle gentle.
+		if m.scanFinished && m.finishReveal < 1 {
+			m.finishReveal = clamp01(m.finishReveal + 1.0/36.0) // ~600ms at 60 FPS
+		}
 
 		var spCmd tea.Cmd
 		m.spinner, spCmd = m.spinner.Update(msg)
@@ -351,6 +370,16 @@ func (m *Model) handleScanEvent(e events.Event) tea.Cmd {
 		m.findings = append(m.findings, ev.Finding)
 		m.findingsDirty = true
 		m.lastActivity = time.Now()
+		// Stagger reveal birth: record the frame this row first appeared so
+		// renderFeedInner can fade it in over the next few frames (DESIGN.md
+		// list stagger, 20ms/row capped at 8 rows). Rows born before anim
+		// was ready (or under --no-anim) render at full opacity.
+		if m.rowBirth == nil {
+			m.rowBirth = make(map[string]int)
+		}
+		if _, seen := m.rowBirth[feedRowKey(ev.Finding)]; !seen {
+			m.rowBirth[feedRowKey(ev.Finding)] = m.animFrame
+		}
 		if ev.Finding.Severity == report.SeverityAlert || ev.Finding.Severity == report.SeverityCritical {
 			m.lastAlertAt = time.Now()
 			// One bell per scan on the first ALERT: bubbletea v1 has no
@@ -371,17 +400,53 @@ func (m *Model) handleScanEvent(e events.Event) tea.Cmd {
 		if mod, exists := m.activeModules[ev.Finding.Module]; exists {
 			mod.Findings++
 		}
+		m.recordHeatBucket(ev.Finding.Severity)
+		if m.tailMode && m.state == stateDashboard {
+			m.selectedIndex = len(m.findings) - 1
+			m.lastSelectMove = time.Now()
+			if m.findingsDirty {
+				m.recomputeVisible()
+				m.findingsDirty = false
+			}
+		}
 
 	case events.Progress:
 		m.filesScanned = ev.CurrentFiles
 		m.lastActivity = time.Now()
 		m.filesPerSec = ev.FilesPerSec
+		if ev.DiscoveredFiles > m.discoveredFiles {
+			m.discoveredFiles = ev.DiscoveredFiles
+		}
 		m.velocitySamples = append(m.velocitySamples, ev.FilesPerSec)
 		if len(m.velocitySamples) > 24 {
 			m.velocitySamples = m.velocitySamples[len(m.velocitySamples)-24:]
 		}
 
 	case events.ScanFinished:
+		if ev.Findings != nil {
+			m.findings = report.CloneFindings(ev.Findings)
+			m.worstFinding = nil
+			for i := range m.findings {
+				if m.worstFinding == nil || severityRank(m.findings[i].Severity) > severityRank(m.worstFinding.Severity) {
+					f := m.findings[i]
+					m.worstFinding = &f
+				}
+			}
+			// Stagger reveal for the batch arrival: row i's flash begins i
+			// frames after row i-1 (capped), so the finished feed lights up
+			// as a fast top-to-bottom wave instead of popping in at once.
+			if m.rowBirth == nil {
+				m.rowBirth = make(map[string]int)
+			}
+			offset := 0
+			for i := range m.findings {
+				m.rowBirth[feedRowKey(m.findings[i])] = m.animFrame + offset
+				if offset < feedStaggerMaxRows {
+					offset++
+				}
+			}
+			m.findingsDirty = true
+		}
 		m.scanFinished = true
 		m.finishedAt = time.Now()
 		m.finishEvent = &ev
@@ -394,6 +459,13 @@ func (m *Model) handleScanEvent(e events.Event) tea.Cmd {
 		}
 		if m.state != stateDetail && m.state != stateSplash {
 			m.state = stateFinished
+		}
+	case events.Error:
+		if ev.IsFatal {
+			if m.cancelScan != nil {
+				m.cancelScan()
+			}
+			return tea.Quit
 		}
 	}
 	return nil
@@ -408,12 +480,12 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 			m.paletteQuery = ""
 			m.paletteSelectedIndex = 0
 			return nil
-		case "up":
+		case "up", "wheelup":
 			if m.paletteSelectedIndex > 0 {
 				m.paletteSelectedIndex--
 			}
 			return nil
-		case "down":
+		case "down", "wheeldown":
 			actions := m.getFilteredPaletteActions()
 			if m.paletteSelectedIndex < len(actions)-1 {
 				m.paletteSelectedIndex++
@@ -432,20 +504,15 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 			m.paletteQuery = ""
 			m.paletteSelectedIndex = 0
 			return nil
-		case "backspace":
-			if len(m.paletteQuery) > 0 {
-				m.paletteQuery = m.paletteQuery[:len(m.paletteQuery)-1]
-				m.paletteSelectedIndex = 0
-			}
-			return nil
 		default:
-			if msg.Type == tea.KeyRunes {
-				m.paletteQuery += string(msg.Runes)
-				m.paletteSelectedIndex = 0
-				return nil
-			}
+			// Real text input: blinking cursor, word-wise editing, paste —
+			// everything the hand-rolled string surgery used to fake.
+			var cmd tea.Cmd
+			m.paletteInput, cmd = m.paletteInput.Update(msg)
+			m.paletteQuery = m.paletteInput.Value()
+			m.paletteSelectedIndex = 0
+			return cmd
 		}
-		return nil
 	}
 
 	// Quit confirmation modal: swallow every key except the verdict keys so a
@@ -476,25 +543,84 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 
 	// Filter input mode
 	if m.isFiltering {
-		switch msg.Type {
-		case tea.KeyEnter:
+		switch msg.String() {
+		case "enter":
 			m.isFiltering = false
 			return nil
-		case tea.KeyEsc:
+		case "esc":
 			m.isFiltering = false
 			m.filterQuery = ""
+			m.filterCursor = 0
 			m.recomputeVisible()
 			return nil
-		case tea.KeyBackspace:
+		case "backspace":
 			if len(m.filterQuery) > 0 {
-				m.filterQuery = m.filterQuery[:len(m.filterQuery)-1]
+				// Backspace deletes the rune left of the caret (rune-safe).
+				runes := []rune(m.filterQuery)
+				if m.filterCursor > 0 {
+					runes = append(runes[:m.filterCursor-1], runes[m.filterCursor:]...)
+					m.filterCursor--
+				} else {
+					runes = runes[:len(runes)-1]
+				}
+				m.filterQuery = string(runes)
 				m.recomputeVisible()
 			}
 			return nil
-		case tea.KeyRunes:
-			m.filterQuery += string(msg.Runes)
+		case "left", "ctrl+b":
+			if m.filterCursor > 0 {
+				m.filterCursor--
+			}
+			return nil
+		case "right", "ctrl+f":
+			if m.filterCursor < len([]rune(m.filterQuery)) {
+				m.filterCursor++
+			}
+			return nil
+		case "home", "ctrl+a":
+			m.filterCursor = 0
+			return nil
+		case "end", "ctrl+e":
+			m.filterCursor = len([]rune(m.filterQuery))
+			return nil
+		case "ctrl+u":
+			// Clear everything left of the caret (readline kill-line).
+			runes := []rune(m.filterQuery)
+			m.filterQuery = string(runes[m.filterCursor:])
+			m.filterCursor = 0
 			m.recomputeVisible()
 			return nil
+		case "ctrl+w":
+			// Delete the word left of the caret (readline kill-word).
+			runes := []rune(m.filterQuery)
+			i := m.filterCursor
+			for i > 0 && runes[i-1] == ' ' {
+				i--
+			}
+			for i > 0 && runes[i-1] != ' ' {
+				i--
+			}
+			runes = append(runes[:i], runes[m.filterCursor:]...)
+			m.filterCursor = i
+			m.filterQuery = string(runes)
+			m.recomputeVisible()
+			return nil
+		default:
+			if msg.Type == tea.KeyRunes || msg.Type == tea.KeySpace {
+				runes := []rune(m.filterQuery)
+				insert := string(msg.Runes)
+				if msg.Type == tea.KeySpace {
+					insert = " "
+				}
+				// Insert at the caret, rune-safe.
+				out := append([]rune{}, runes[:m.filterCursor]...)
+				out = append(out, []rune(insert)...)
+				out = append(out, runes[m.filterCursor:]...)
+				m.filterQuery = string(out)
+				m.filterCursor += len([]rune(insert))
+				m.recomputeVisible()
+				return nil
+			}
 		}
 		return nil
 	}
@@ -503,9 +629,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 	if m.state == stateDetail {
 		switch msg.String() {
 		case "?":
-			m.showPalette = true
-			m.paletteQuery = ""
-			m.paletteSelectedIndex = 0
+			m.openPalette()
 			return nil
 		case "esc", "q":
 			m.modalScrollY = 0
@@ -649,9 +773,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		return nil
 
 	case "?":
-		m.showPalette = true
-		m.paletteQuery = ""
-		m.paletteSelectedIndex = 0
+		m.openPalette()
 		return nil
 
 	case "n":
@@ -664,15 +786,42 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		m.openHTMLReport()
 
 	case "up", "k":
+		m.tailMode = false // manual navigation takes over from tail
 		if m.selectedIndex > 0 {
 			m.selectedIndex--
 			m.lastSelectMove = time.Now()
 		}
 
 	case "down", "j":
+		m.tailMode = false
 		if m.selectedIndex < len(m.currentList())-1 {
 			m.selectedIndex++
 			m.lastSelectMove = time.Now()
+		}
+
+	// [w] toggles live tail: auto-follow the newest finding as it arrives.
+	case "w":
+		m.tailMode = !m.tailMode
+		if m.tailMode {
+			if list := m.currentList(); len(list) > 0 {
+				m.selectedIndex = len(list) - 1
+			}
+			m.showToast("Live tail ON — following newest findings [w] to stop")
+		} else {
+			m.showToast("Live tail OFF")
+		}
+
+	// [x] toggles the selected row's inline reason preview: dense scans stop
+	// hopping into the dossier to read a truncated evidence line.
+	case "x":
+		list := m.currentList()
+		if len(list) > 0 && m.selectedIndex >= 0 && m.selectedIndex < len(list) {
+			key := feedRowKey(list[m.selectedIndex])
+			if m.expandedKey == key {
+				m.expandedKey = ""
+			} else {
+				m.expandedKey = key
+			}
 		}
 
 	case "g", "home":
@@ -719,6 +868,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 			m.recomputeVisible()
 			m.showToast("Search filter cleared")
 		}
+		m.expandedKey = ""
 
 	case "enter":
 		list := m.currentList()
@@ -736,7 +886,112 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 	return nil
 }
 
+// heatBucket is one second of finding activity, bucketed by severity.
+type heatBucket struct {
+	alerts, warnings, notices int
+}
+
+// scanPhaseLabel derives the current scan phase for the instrument panel:
+// INITIALIZING -> SWEEPING -> CORRELATING -> VERDICT.
+func (m Model) scanPhaseLabel() string {
+	switch {
+	case m.scanFinished:
+		return "VERDICT"
+	case len(m.moduleOrder) == 0:
+		return "INITIALIZING"
+	case m.allModulesFinished():
+		return "CORRELATING"
+	default:
+		return "SWEEPING"
+	}
+}
+
+// threatScore converges as evidence accumulates: anchored to the worst
+// finding severity with a bounded count bonus (never exceeds 100; a clean
+// scan trends toward 0).
+func (m Model) threatScore() int {
+	if m.worstFinding == nil {
+		return 0
+	}
+	base := 0
+	switch report.CanonicalSeverity(m.worstFinding.Severity) {
+	case report.SeverityAlert:
+		base = 90
+	case report.SeverityWarning:
+		base = 62
+	case report.SeverityNotice:
+		base = 38
+	default:
+		base = 12
+	}
+	bonus := 0
+	alertsOrWarns := 0
+	for i := range m.findings {
+		if m.findings[i].Severity == report.SeverityAlert ||
+			m.findings[i].Severity == report.SeverityCritical ||
+			m.findings[i].Severity == report.SeverityWarning {
+			alertsOrWarns++
+		}
+	}
+	bonus = alertsOrWarns * 2
+	if bonus > 8 {
+		bonus = 8
+	}
+	score := base + bonus
+	if score > 100 {
+		score = 100
+	}
+	return score
+}
+
+// recordHeatBucket buckets a finding into the per-second heat strip.
+func (m *Model) recordHeatBucket(sev report.Severity) {
+	idx := int(time.Since(m.startTime).Seconds())
+	const maxBuckets = 60
+	if idx >= maxBuckets {
+		idx = maxBuckets - 1
+	}
+	for len(m.heatBuckets) <= idx {
+		m.heatBuckets = append(m.heatBuckets, heatBucket{})
+	}
+	switch report.CanonicalSeverity(sev) {
+	case report.SeverityAlert:
+		m.heatBuckets[idx].alerts++
+	case report.SeverityWarning:
+		m.heatBuckets[idx].warnings++
+	default:
+		m.heatBuckets[idx].notices++
+	}
+}
+
+// feedRowKey identifies a feed row for inline expansion (rule + path is
+// unique enough for reading purposes).
+func feedRowKey(f report.Finding) string {
+	return f.RuleName + "|" + f.Path
+}
+
+// openPalette arms the command palette: fresh query, focused real text
+// input with a blinking cursor, selection reset to the top action.
+func (m *Model) openPalette() {
+	m.showPalette = true
+	m.paletteQuery = ""
+	m.paletteSelectedIndex = 0
+	m.paletteInput = textinput.New()
+	m.paletteInput.Placeholder = "type to filter actions..."
+	m.paletteInput.Prompt = ""
+	m.paletteInput.CharLimit = 48
+	m.paletteInput.Width = 34
+	m.paletteInput.Focus()
+	m.paletteInput.SetValue("")
+}
+
 func (m *Model) showToast(msg string) {
+	// Dedup/extend: an identical toast within its lifetime extends the
+	// timer instead of stacking a duplicate card.
+	if m.toastMessage == msg && time.Now().Before(m.toastUntil) {
+		m.toastUntil = time.Now().Add(2500 * time.Millisecond)
+		return
+	}
 	m.toastMessage = msg
 	m.toastUntil = time.Now().Add(2500 * time.Millisecond)
 }
@@ -1176,19 +1431,26 @@ func (m *Model) handleMouseClick(msg tea.MouseMsg) tea.Cmd {
 	g := m.dashFeedGeom()
 	list := m.currentList()
 
-	// 2. Finding rows: each row occupies feedRowStride terminal lines; clicks
-	// on a row's blank separator line snap down to the row above it.
-	if rel := msg.Y - g.firstRowY; rel >= 0 && g.visible > 0 {
-		if g.feedMaxX < 0 || msg.X <= g.feedMaxX {
-			row := rel / g.rowStride
-			if row < g.visible && g.start+row < len(list) {
-				idx := g.start + row
-				if idx == m.selectedIndex {
-					return m.openDossier()
+	// 2. Finding rows: clicks between two row anchors snap to the row above
+	// (blank separators belong to the row they separate). Expanded rows add
+	// extra wrapped lines, so anchors come from the rendered geometry (rowY)
+	// rather than a uniform stride.
+	if g.visible > 0 && len(g.rowY) == g.visible && len(g.rowEndY) == g.visible && (g.feedMaxX < 0 || msg.X <= g.feedMaxX) {
+		for i := g.visible - 1; i >= 0; i-- {
+			// Clicks inside the row's span (row line + wrapped expansion +
+			// blank separator) hit the row; anything below falls through to
+			// the inspector dock.
+			if msg.Y >= g.rowY[i] && msg.Y < g.rowEndY[i] {
+				idx := g.start + i
+				if idx < len(list) {
+					if idx == m.selectedIndex {
+						return m.openDossier()
+					}
+					m.selectedIndex = idx
+					m.lastSelectMove = time.Now()
+					return nil
 				}
-				m.selectedIndex = idx
-				m.lastSelectMove = time.Now()
-				return nil
+				break
 			}
 		}
 	}

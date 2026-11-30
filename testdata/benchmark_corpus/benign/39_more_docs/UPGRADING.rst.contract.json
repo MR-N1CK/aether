@@ -1,0 +1,17 @@
+{
+  "id": "BENIGN-DOC2-479",
+  "name": "Documentation with Installer (variant)",
+  "category": "BENIGN",
+  "subcategory": "39_more_docs",
+  "target_path": "UPGRADING.rst",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "SAFE",
+    "allowed_severities": [
+      "INFO",
+      "NOTICE"
+    ],
+    "evidence_strength": "StrengthContextual",
+    "min_confidence": "LOW"
+  }
+}

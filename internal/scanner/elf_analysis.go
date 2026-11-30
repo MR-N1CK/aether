@@ -363,7 +363,7 @@ func AnalyzeELFExecutable(path string, data []byte, mode uint32, pkgDB pkgdb.Pac
 		hasMemfd := hasAny(symMap, "memfd_create")
 
 		// Helper to extract C2 endpoints from .rodata or raw data
-		extractC2Endpoints := func() string {
+		extractC2EndpointList := func() []string {
 			searchBuf := data
 			if rodata := ef.Section(".rodata"); rodata != nil {
 				if roBytes, rErr := rodata.Data(); rErr == nil && len(roBytes) > 0 {
@@ -372,7 +372,7 @@ func AnalyzeELFExecutable(path string, data []byte, mode uint32, pkgDB pkgdb.Pac
 			}
 			rawIPs := reIPv4Port.FindAll(searchBuf, 5)
 			if len(rawIPs) == 0 {
-				return ""
+				return nil
 			}
 			var valid []string
 			seenIP := make(map[string]struct{})
@@ -390,17 +390,17 @@ func AnalyzeELFExecutable(path string, data []byte, mode uint32, pkgDB pkgdb.Pac
 				}
 			}
 			if len(valid) > 0 {
-				return strings.Join(valid, ", ")
+				return valid
 			}
-			return ""
+			return nil
 		}
 
 		// A. Reverse Shell Combination: socket + connect + dup2/dup3 + execve/execl/system
 		if hasSocket && hasConnect && hasDup && hasExec {
-			endpoints := extractC2Endpoints()
+			endpoints := extractC2EndpointList()
 			reason := fmt.Sprintf("Statically detected compiled reverse shell capability: unmanaged binary %s imports socket networking (socket, connect), file descriptor redirection (dup2/dup3), and process execution (execve/system)", cleaned)
-			if endpoints != "" {
-				reason += fmt.Sprintf(" [Embedded C2 target: %s]", endpoints)
+			if len(endpoints) > 0 {
+				reason += fmt.Sprintf(" [Embedded C2 target: %s]", strings.Join(endpoints, ", "))
 			}
 			matches = append(matches, &HeuristicMatch{
 				Name:          "ELF_Behavioral_ReverseShell_Combo",
@@ -408,6 +408,7 @@ func AnalyzeELFExecutable(path string, data []byte, mode uint32, pkgDB pkgdb.Pac
 				Score:         90,
 				Severity:      report.SeverityAlert,
 				Corroboration: aggravations,
+				C2Endpoints:   endpoints,
 			})
 		}
 

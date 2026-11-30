@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"aether/internal/benchmark"
-	"aether/internal/config"
 	"aether/internal/report"
 )
 
@@ -16,7 +15,7 @@ func TestStaticEvasionResilience(t *testing.T) {
 		t.Fatalf("Failed to load corpus for evasion testing: %v", err)
 	}
 
-	cfg := config.NewDefaultConfig()
+	cfg := corpusConfig()
 	adapter := benchmark.NewEngineAdapter(cfg)
 	mutator := benchmark.NewLexicalMutator()
 

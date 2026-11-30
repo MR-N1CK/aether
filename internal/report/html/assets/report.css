@@ -92,15 +92,15 @@ body {
 .bg-aurora::before {
   content: ""; position: absolute; inset: 0;
   background:
-    radial-gradient(ellipse 90% 55% at 12% -8%, rgba(124, 58, 237, 0.16), transparent 60%),
+    radial-gradient(ellipse 90% 55% at 12% -8%, rgba(14, 116, 144, 0.16), transparent 60%),
     radial-gradient(ellipse 70% 45% at 95% 8%, rgba(34, 211, 238, 0.10), transparent 60%),
-    radial-gradient(ellipse 80% 60% at 50% 115%, rgba(99, 102, 241, 0.10), transparent 65%);
+    radial-gradient(ellipse 80% 60% at 50% 115%, rgba(34, 211, 238, 0.09), transparent 65%);
 }
 .aurora-a, .aurora-b {
   position: absolute; width: 55vw; height: 55vw; border-radius: 50%;
   filter: blur(90px); opacity: 0.10; will-change: transform;
 }
-.aurora-a { top: -22vw; left: -14vw; background: radial-gradient(circle, #7c3aed, transparent 65%); animation: aurora-drift-a 26s ease-in-out infinite alternate; }
+.aurora-a { top: -22vw; left: -14vw; background: radial-gradient(circle, #0e7490, transparent 65%); animation: aurora-drift-a 26s ease-in-out infinite alternate; }
 .aurora-b { bottom: -26vw; right: -16vw; background: radial-gradient(circle, #22d3ee, transparent 65%); animation: aurora-drift-b 32s ease-in-out infinite alternate; }
 @keyframes aurora-drift-a { from { transform: translate3d(0, 0, 0) scale(1); } to { transform: translate3d(9vw, 6vh, 0) scale(1.18); } }
 @keyframes aurora-drift-b { from { transform: translate3d(0, 0, 0) scale(1.1); } to { transform: translate3d(-8vw, -7vh, 0) scale(0.95); } }
@@ -290,10 +290,10 @@ body {
 .donut-legend { display: flex; flex-direction: column; gap: 10px; min-width: 150px; }
 .legend-row { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--text-mid); }
 .legend-dot { width: 10px; height: 10px; border-radius: 3px; flex: 0 0 auto; }
-.dot-alert { background: var(--sev-alert); box-shadow: 0 0 9px rgba(255, 59, 107, 0.6); }
-.dot-warn { background: var(--sev-warn); box-shadow: 0 0 9px rgba(255, 176, 32, 0.55); }
-.dot-notice { background: var(--sev-notice); box-shadow: 0 0 9px rgba(56, 225, 255, 0.5); }
-.dot-info { background: var(--sev-info); box-shadow: 0 0 8px rgba(142, 155, 179, 0.4); }
+.dot-alert { background: var(--sev-alert); }
+.dot-warn { background: var(--sev-warn); }
+.dot-notice { background: var(--sev-notice); }
+.dot-info { background: var(--sev-info); }
 .legend-label { flex: 1; }
 .legend-val { color: var(--text-hi); font-family: var(--font-mono); font-size: 14px; }
 
@@ -308,11 +308,11 @@ body {
 .counters-grid .counter-card:nth-child(4) { animation-delay: 0.23s; }
 .counters-grid .counter-card:nth-child(5) { animation-delay: 0.29s; }
 .counters-grid .counter-card:nth-child(6) { animation-delay: 0.35s; }
-.counter-num { font-family: var(--font-mono); font-size: 30px; font-weight: 800; line-height: 1.1; color: var(--text-hi); text-shadow: 0 0 16px rgba(34, 211, 238, 0.28); }
-.counter-card.sev-alert .counter-num { color: var(--sev-alert); text-shadow: 0 0 18px rgba(255, 59, 107, 0.45); }
+.counter-num { font-family: var(--font-mono); font-size: 30px; font-weight: 800; line-height: 1.1; color: var(--text-hi); }
+.counter-card.sev-alert .counter-num { color: var(--sev-alert); }
 .counter-card.sev-warning .counter-num { color: var(--sev-warn); text-shadow: 0 0 18px rgba(255, 176, 32, 0.4); }
-.counter-card.sev-notice .counter-num { color: var(--sev-notice); text-shadow: 0 0 18px rgba(56, 225, 255, 0.38); }
-.counter-card.sev-info .counter-num { color: var(--sev-info); text-shadow: 0 0 16px rgba(142, 155, 179, 0.3); }
+.counter-card.sev-notice .counter-num { color: var(--sev-notice); }
+.counter-card.sev-info .counter-num { color: var(--sev-info); }
 .counter-lbl { margin-top: 6px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.13em; text-transform: uppercase; color: var(--text-low); }
 
 /* -- 10. Kill-chain ------------------------------------------------------------ */
@@ -347,7 +347,7 @@ body {
 .cov-legend-dot { width: 9px; height: 9px; border-radius: 3px; }
 .cov-dot-inspected { background: var(--sev-safe); box-shadow: 0 0 8px rgba(45, 224, 165, 0.5); }
 .cov-dot-permission { background: var(--sev-warn); box-shadow: 0 0 8px rgba(255, 176, 32, 0.45); }
-.cov-dot-oversize { background: #a78bfa; box-shadow: 0 0 8px rgba(167, 139, 250, 0.45); }
+.cov-dot-oversize { background: var(--accent-2); box-shadow: 0 0 8px rgba(34, 211, 238, 0.45); }
 .cov-dot-excluded { background: var(--sev-info); box-shadow: 0 0 8px rgba(142, 155, 179, 0.35); }
 
 .skipped-summary { color: var(--text-low); font-size: 12.5px; }
@@ -366,6 +366,8 @@ body {
   text-align: left; padding: 11px 14px; font-size: 10.5px; font-weight: 800; letter-spacing: 0.13em;
   text-transform: uppercase; color: var(--text-low); background: var(--glass-strong);
   border-bottom: 1px solid var(--glass-border); white-space: nowrap;
+  position: sticky; top: 56px; z-index: 35;
+  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
 }
 .data-table td { padding: 11px 14px; border-bottom: 1px solid rgba(34, 211, 238, 0.07); color: var(--text-mid); vertical-align: top; }
 .data-table tbody tr { transition: background-color 0.12s ease-out; }
@@ -412,7 +414,7 @@ body {
 .tactic-name { font-size: 10.5px; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-hi); }
 .tactic-count {
   font-family: var(--font-mono); font-size: 12px; font-weight: 800; color: var(--accent-2);
-  text-shadow: 0 0 8px rgba(34, 211, 238, 0.5);
+ 
 }
 .tactic-techniques { display: flex; flex-direction: column; gap: 6px; }
 .btn-tech-chip {
@@ -516,9 +518,9 @@ th[aria-sort="ascending"] .th-sort-ind, th[aria-sort="descending"] .th-sort-ind 
   display: inline-flex; align-items: center; padding: 4px 11px; border-radius: 999px;
   font-size: 10px; font-weight: 800; letter-spacing: 0.1em;
 }
-.badge.sev-alert { color: #ffd9e3; background: rgba(255, 59, 107, 0.13); border: 1px solid rgba(255, 59, 107, 0.55); text-shadow: 0 0 8px rgba(255, 59, 107, 0.5); }
-.badge.sev-warning { color: #ffedc2; background: rgba(255, 176, 32, 0.12); border: 1px solid rgba(255, 176, 32, 0.5); text-shadow: 0 0 8px rgba(255, 176, 32, 0.45); }
-.badge.sev-notice { color: #d3f7ff; background: rgba(56, 225, 255, 0.1); border: 1px solid rgba(56, 225, 255, 0.45); text-shadow: 0 0 8px rgba(56, 225, 255, 0.4); }
+.badge.sev-alert { color: #ffd9e3; background: rgba(255, 59, 107, 0.13); border: 1px solid rgba(255, 59, 107, 0.55); }
+.badge.sev-warning { color: #ffedc2; background: rgba(255, 176, 32, 0.12); border: 1px solid rgba(255, 176, 32, 0.5); }
+.badge.sev-notice { color: #d3f7ff; background: rgba(56, 225, 255, 0.1); border: 1px solid rgba(56, 225, 255, 0.45); }
 .badge.sev-info { color: var(--text-mid); background: var(--glass-strong); border: 1px solid var(--glass-border); }
 .badge-conf { margin-left: 6px; color: #cffafe; background: rgba(34, 211, 238, 0.14); border: 1px solid var(--glass-border-lit); }
 .badge-verd { margin-left: 6px; }
@@ -745,8 +747,8 @@ th[aria-sort="ascending"] .th-sort-ind, th[aria-sort="descending"] .th-sort-ind 
   margin: 0; padding: 12px 14px; font-family: var(--font-mono); font-size: 11px;
   line-height: 1.5; color: #a5f3fc; white-space: pre; letter-spacing: 0.04em;
 }
-[data-theme="light"] .hexdump-container { background: #1e2235; }
-[data-theme="light"] .hexdump-code { color: #67e8f9; }
+[data-theme="light"] .hexdump-container { background: rgba(60, 66, 96, 0.07); border-color: rgba(14, 116, 144, 0.28); }
+[data-theme="light"] .hexdump-code { color: #33415e; }
 
 /* -- 25. Keyboard Shortcuts HUD Modal ------------------------------------------ */
 .shortcuts-overlay {
@@ -810,7 +812,7 @@ th[aria-sort="ascending"] .th-sort-ind, th[aria-sort="descending"] .th-sort-ind 
   border-left: 2px solid transparent;
   transition: color 120ms ease, background 120ms ease, border-color 120ms ease;
 }
-.cd-mininav a:hover { color: var(--text-high); background: var(--glass-strong); }
+.cd-mininav a:hover { color: var(--text-hi); background: var(--glass-strong); }
 .cd-mininav a.active {
   color: var(--accent-2); border-left-color: var(--accent-2);
   background: rgba(56, 189, 248, 0.08);
@@ -829,4 +831,124 @@ th[aria-sort="ascending"] .th-sort-ind, th[aria-sort="descending"] .th-sort-ind 
 [data-theme="light"] .cd-mininav a { color: #33415e; }
 [data-theme="light"] .cd-mininav a.active {
   color: #0e7490; border-left-color: #0e7490; background: rgba(14, 116, 144, 0.08);
+}
+
+
+/* -- 26. Command Deck 2.0: timing bars, coverage pill, a11y ---------------------- */
+.timing-item { position: relative; overflow: hidden; }
+.timing-bar {
+  position: absolute; left: 0; bottom: 0; height: 3px; border-radius: 2px;
+  background: linear-gradient(90deg, rgba(14, 116, 144, 0.55), rgba(34, 211, 238, 0.75));
+  transition: width 600ms var(--ease-out);
+}
+.attack-coverage {
+  font-family: var(--font-mono); font-size: 11px; font-weight: 800;
+  letter-spacing: 0.08em; color: var(--accent-2);
+  padding: 6px 12px; border: 1px solid rgba(34, 211, 238, 0.35);
+  border-radius: 999px; background: rgba(34, 211, 238, 0.08);
+}
+:root:focus-visible, :focus-visible {
+  outline: 2px solid var(--accent-2); outline-offset: 2px;
+}
+@media (prefers-contrast: more) {
+  :root {
+    --glass-border: rgba(255, 255, 255, 0.4);
+    --glass-border-lit: rgba(34, 211, 238, 0.8);
+    --text-low: #b8c4d4;
+  }
+  .badge, .btn-tech-chip { border-width: 2px; }
+}
+.skeleton {
+  background: linear-gradient(90deg, rgba(34, 211, 238, 0.06) 25%,
+    rgba(34, 211, 238, 0.14) 50%, rgba(34, 211, 238, 0.06) 75%);
+  background-size: 200% 100%;
+  animation: skeleton-shimmer 1.2s ease-in-out infinite;
+  border-radius: 8px;
+}
+@keyframes skeleton-shimmer {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton { animation: none; }
+}
+
+
+/* -- 27. Deck 2.5: hand-ported gallery effects (vanilla, CSP-safe) ------------- */
+/* Spotlight card: mouse-following radial highlight (JS sets --spot-x/--spot-y). */
+.card { position: relative; overflow: hidden; }
+.card::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(420px circle at var(--spot-x, 50%) var(--spot-y, 50%),
+    rgba(34, 211, 238, 0.07), transparent 45%);
+  opacity: 0; transition: opacity 300ms var(--ease-out);
+}
+.card:hover::after { opacity: 1; }
+
+/* Border beam: rotating conic light strip around the verdict card. */
+.verdict-card { position: relative; }
+.verdict-card::before {
+  content: ""; position: absolute; inset: -1px; border-radius: inherit;
+  padding: 1px; overflow: hidden; pointer-events: none;
+  background: conic-gradient(from var(--beam-angle, 0deg),
+    transparent 0deg, transparent 300deg, rgba(34, 211, 238, 0.85) 330deg,
+    rgba(244, 63, 94, 0.7) 355deg, transparent 360deg);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor; mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  animation: beam-spin 5s linear infinite;
+}
+@property --beam-angle {
+  syntax: "<angle>"; inherits: false; initial-value: 0deg;
+}
+@keyframes beam-spin { to { --beam-angle: 360deg; } }
+
+/* Shimmer text: sweeping specular highlight across the verdict badge. */
+.verdict-badge {
+  background: linear-gradient(110deg,
+    var(--sev-alert) 40%, #ffffff 50%, var(--sev-alert) 60%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text; background-clip: text;
+  animation: shimmer-sweep 2.8s var(--ease-out) infinite;
+}
+@keyframes shimmer-sweep {
+  from { background-position: 180% 0; }
+  to { background-position: -80% 0; }
+}
+
+/* Liquid glass buttons: blur + hover sheen on remediation commands. */
+.action-cmd-wrap code {
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  position: relative; overflow: hidden;
+  transition: box-shadow 200ms var(--ease-out), transform 200ms var(--ease-out);
+}
+.action-cmd-wrap code::after {
+  content: ""; position: absolute; top: 0; left: -80%; width: 50%; height: 100%;
+  background: linear-gradient(100deg, transparent, rgba(255, 255, 255, 0.14), transparent);
+  transform: skewX(-18deg); transition: left 500ms var(--ease-out);
+}
+.action-cmd-wrap code:hover { box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.45); }
+.action-cmd-wrap code:hover::after { left: 130%; }
+
+/* Bento emphasis: the alerts counter becomes the hero tile. */
+@media (min-width: 900px) {
+  .counters-grid .counter-card.sev-alert { grid-column: span 2; }
+  .counters-grid .counter-card.sev-alert .counter-num { font-size: 40px; }
+}
+
+/* Living aurora: slow hue drift so the backdrop breathes. */
+@keyframes aurora-hue { from { filter: hue-rotate(0deg); } to { filter: hue-rotate(24deg); } }
+.bg-aurora { animation: aurora-hue 18s ease-in-out infinite alternate; }
+
+/* Kill-chain orbital pulse: staggered rings on chain nodes. */
+.killchain-svg circle { animation: node-pulse 2.4s ease-in-out infinite; }
+.killchain-svg circle:nth-child(2n) { animation-delay: 0.4s; }
+.killchain-svg circle:nth-child(3n) { animation-delay: 0.8s; }
+@keyframes node-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .verdict-card::before, .verdict-badge, .bg-aurora, .killchain-svg circle { animation: none !important; }
+  .action-cmd-wrap code::after { display: none; }
 }

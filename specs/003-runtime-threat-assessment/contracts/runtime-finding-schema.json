@@ -14,6 +14,7 @@
     "evidence_record"
   ],
   "properties": {
+    "members": {"type": "array", "items": {"type": "object"}},
     "module": {
       "type": "string",
       "enum": ["scanner", "process", "network", "persistence", "kernel", "users"]
@@ -74,7 +75,7 @@
         "package_name": { "type": "string" },
         "package_status": {
           "type": "string",
-          "enum": ["verified_package", "modified_package", "unowned", "unknown"]
+          "enum": ["verified_package", "owned_unverified", "modified_package", "unowned", "unknown"]
         },
         "context_profile": {
           "type": "string",

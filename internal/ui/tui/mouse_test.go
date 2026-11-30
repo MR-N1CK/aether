@@ -86,16 +86,16 @@ func TestDashFeedGeom_FlightDeck(t *testing.T) {
 	m := mouseTestModel(t, 134, 40) // cardWidth 130 >= 120: flight deck
 
 	g := m.dashFeedGeom()
-	// brand(4) + blank(2) + telemetry box(2+3) + blank(2) = 13; pane inset 2; header 5.
-	if g.firstRowY != 20 {
-		t.Errorf("flight deck firstRowY = %d, want 20", g.firstRowY)
+	// brand(4) + blank(2) + telemetry box(2+4: instrument+tabs+stats) + blank(2) = 14; pane inset 2; header 5.
+	if g.firstRowY != 21 {
+		t.Errorf("flight deck firstRowY = %d, want 21", g.firstRowY)
 	}
 	if g.start != 0 || g.visible != 3 {
 		t.Errorf("flight deck window = (%d,%d), want (0,3)", g.start, g.visible)
 	}
-	// feed box top 13 + box height (2 border + 2 vpad + 5 header + 2*3 rows) + blank 2.
-	if g.inspectorY != 30 {
-		t.Errorf("flight deck inspectorY = %d, want 30", g.inspectorY)
+	// feed box top 14 + box height (2 border + 2 vpad + 5 header + 2*3 rows) + blank 2.
+	if g.inspectorY != 31 {
+		t.Errorf("flight deck inspectorY = %d, want 31", g.inspectorY)
 	}
 	if g.feedMaxX != -1 {
 		t.Errorf("flight deck feedMaxX = %d, want -1 (full width)", g.feedMaxX)
@@ -319,5 +319,39 @@ func TestVerdictGaugeEaseFill(t *testing.T) {
 	}
 	if justStarted >= full {
 		t.Fatalf("animating gauge fill %d must be less than settled %d at t=0", justStarted, full)
+	}
+}
+
+func TestDashFeedGeom_ExpandedRowMatchesRender(t *testing.T) {
+	m := mouseTestModel(t, 134, 40)
+	m.state = stateDashboard
+	m.selectedIndex = 0
+	list := m.currentList()
+	if len(list) < 3 {
+		t.Fatalf("test model expects >= 3 findings, got %d", len(list))
+	}
+	m.expandedKey = feedRowKey(list[0])
+
+	g := m.dashFeedGeom()
+	if g.rowEndY[0] <= g.rowY[0]+g.rowStride {
+		t.Fatalf("expanded row 0 must occupy more than one stride (span %d)", g.rowEndY[0]-g.rowY[0])
+	}
+
+	// Rendered row 2 must sit exactly where the expansion-aware geometry says.
+	frame := m.View()
+	lines := strings.Split(frame, "\n")
+	want := list[2].Path
+	found := -1
+	for i, ln := range lines {
+		if strings.Contains(ln, want) {
+			found = i
+			break
+		}
+	}
+	if found < 0 {
+		t.Fatalf("row 2 path %q not found in rendered frame", want)
+	}
+	if found != g.rowY[2] {
+		t.Fatalf("rendered row 2 at line %d, geometry says %d", found, g.rowY[2])
 	}
 }

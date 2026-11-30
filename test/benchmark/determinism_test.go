@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"aether/internal/benchmark"
-	"aether/internal/config"
 )
 
 func TestDeterminism_10ConcurrentRuns(t *testing.T) {
@@ -26,7 +25,7 @@ func TestDeterminism_10ConcurrentRuns(t *testing.T) {
 		go func(runIdx int) {
 			defer wg.Done()
 
-			cfg := config.NewDefaultConfig()
+			cfg := corpusConfig()
 			adapter := benchmark.NewEngineAdapter(cfg)
 			evaluator := benchmark.NewEvaluator()
 			calc := benchmark.NewMetricsCalculator()

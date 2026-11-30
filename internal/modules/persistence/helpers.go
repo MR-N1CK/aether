@@ -1,6 +1,7 @@
 package persistence
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -1665,4 +1666,71 @@ func ClassifyUnreadableReason(err error) string {
 		return "symlink target refused"
 	}
 	return "permission denied"
+}
+
+// isBinaryContent reports whether file content is binary (ELF/object code,
+// key material, compressed blobs) and therefore unsuitable for line-based
+// command analysis. Persistence configuration checks that audit scripts and
+// unit files must skip binaries: executables belong to the ELF behavioral
+// analyzer (with package grounding), and line-splitting binary garbage lets
+// hidden-path references inside debug strings / string tables masquerade as
+// executed commands — measured at 19 false-positive warnings on a stock
+// Kali host before this gate existed (2026-11-21).
+func isBinaryContent(data []byte) bool {
+	if len(data) < 16 {
+		return false
+	}
+	// ELF / known binary magics
+	if bytes.HasPrefix(data, []byte{0x7f, 'E', 'L', 'F'}) ||
+		bytes.HasPrefix(data, []byte("MZ")) ||
+		bytes.HasPrefix(data, []byte("BZh")) ||
+		(len(data) >= 2 && data[0] == 0x1F && data[1] == 0x8B) ||
+		bytes.HasPrefix(data, []byte("PK\x03\x04")) ||
+		bytes.HasPrefix(data, []byte("\x89PNG")) ||
+		bytes.HasPrefix(data, []byte("%PDF")) {
+		return true
+	}
+	sample := data
+	if len(sample) > 4096 {
+		sample = sample[:4096]
+	}
+	nuls, printable := 0, 0
+	for _, b := range sample {
+		if b == 0 {
+			nuls++
+		}
+		if b == '\n' || b == '\t' || b == '\r' || (b >= 0x20 && b < 0x7F) {
+			printable++
+		}
+	}
+	if nuls*100/len(sample) > 5 {
+		return true
+	}
+	return printable*100/len(sample) < 60
+}
+
+// readTextForCommandAudit reads a file for line-based command analysis and
+// reports whether usable text content was found. Binary content returns
+// hasText=false — callers skip command analysis (the ELF analyzer owns
+// binaries) while still counting the file as inspected.
+func readTextForCommandAudit(rootFS, virtPath string, maxBytes int64) (data []byte, hasText bool) {
+	data, _, err := SafeReadRegularFile(rootFS, virtPath, maxBytes)
+	if err != nil || len(data) == 0 {
+		return nil, false
+	}
+	if isBinaryContent(data) {
+		return data, false
+	}
+	return data, true
+}
+
+// readTextForAudit wraps file content for line-based command analysis:
+// binary content yields an empty reader so scanners become no-ops while the
+// surrounding check still records the file as inspected. Executables remain
+// covered by the ELF behavioral analyzer in the filesystem walk.
+func readTextForAudit(data []byte) io.Reader {
+	if isBinaryContent(data) {
+		return bytes.NewReader(nil)
+	}
+	return bytes.NewReader(data)
 }

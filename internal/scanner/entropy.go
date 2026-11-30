@@ -139,13 +139,46 @@ func CheckHighEntropyScript(path string, data []byte, cfg *config.Config) *Heuri
 	if IsELF(data) || len(data) < 1024 {
 		return nil
 	}
+	// The rule frames its finding as an embedded payload inside a SCRIPT:
+	// whole-binary artifacts (Java keystores, keyrings) are not scripts —
+	// flagged as High_Entropy_Script on a stock host's
+	// /etc/ssl/certs/java/cacerts before this gate (2026-11-21). A text
+	// anchor at the head OR tail (wrapper/header around the payload) keeps
+	// text scripts with embedded encrypted blocks firing; keystores and
+	// keyring formats are additionally skipped by extension.
+	printableRatio := func(b []byte) float64 {
+		if len(b) == 0 {
+			return 0
+		}
+		printable := 0
+		for _, c := range b {
+			if c == '\n' || c == '\t' || c == '\r' || (c >= 0x20 && c < 0x7F) {
+				printable++
+			}
+		}
+		return float64(printable) / float64(len(b))
+	}
+	// A 32-byte window catches the short bash/PS wrapper of a staged payload
+	// (header/footer) while whole-binary artifacts stay below the ratio.
+	hasTextAnchor := printableRatio(data[:32]) >= 0.6 || printableRatio(data[len(data)-32:]) >= 0.6
+	if !hasTextAnchor {
+		return nil
+	}
 
 	// Skip common compressed or media extensions which naturally have high entropy
 	ext := strings.ToLower(filepath.Ext(path))
 	switch ext {
 	case ".gz", ".xz", ".bz2", ".zip", ".tar", ".tgz", ".zst", ".7z",
 		".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp3", ".mp4",
-		".iso", ".img", ".deb", ".rpm", ".apk", ".jar", ".woff", ".woff2":
+		".iso", ".img", ".deb", ".rpm", ".apk", ".jar", ".woff", ".woff2",
+		// Key / certificate material: GPG keyrings, keystores and
+		// certificates are high-entropy by design and their presence is
+		// judged by CheckSuspiciousPrivateKeyMaterial (path-aware), not by
+		// entropy — flagged at WARNING on a stock host's apt keyrings
+		// before this skip list existed (2026-11-21).
+		".gpg", ".kbx", ".keyring", ".pgp", ".asc", ".pem", ".crl", ".der",
+		".p12", ".pfx", ".keystore", ".jks", ".crt", ".cer", ".pub",
+		".cacerts", ".truststore", ".oci":
 		return nil
 	}
 

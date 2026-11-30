@@ -4,14 +4,13 @@ import (
 	"testing"
 
 	"aether/internal/benchmark"
-	"aether/internal/config"
 	"aether/internal/report"
 )
 
 func TestRegressionSuite(t *testing.T) {
 	corpusRoot := benchmark.GetCorpusRoot()
 	loader := benchmark.NewCorpusLoader(corpusRoot)
-	cfg := config.NewDefaultConfig()
+	cfg := corpusConfig()
 	adapter := benchmark.NewEngineAdapter(cfg)
 	regMgr := benchmark.NewRegressionManager()
 

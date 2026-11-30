@@ -68,6 +68,7 @@ func (l *ProfileLoader) ValidateManifest(m *ProfileManifest) error {
 		ProfilePackageMixed:        true,
 		ProfileUpgradedPending:     true,
 		ProfilePrivilegeRestricted: true,
+		ProfileRealisticMessyHost:  true,
 	}
 	if !validProfiles[m.ProfileID] {
 		return fmt.Errorf("unknown profile_id: %q", m.ProfileID)

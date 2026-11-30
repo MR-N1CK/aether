@@ -6,18 +6,26 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"golang.org/x/sys/unix"
 
 	"aether/internal/config"
+	"aether/internal/events"
 	"aether/internal/ioc"
 	"aether/internal/report"
 	"aether/internal/yara"
+
+	tlsh "github.com/glaslos/tlsh"
 )
+
+// minTLSHBytes is the minimum input TLSH accepts for a meaningful hash.
+const minTLSHBytes = 256
 
 // inspectFile opens a file race-safely, computes/caches hashes per (dev, ino),
 // evaluates heuristics, IOCs, and YARA rules from the in-memory buffer.
@@ -80,10 +88,27 @@ func (s *Scanner) inspectFileWithOversize(ctx context.Context, path string, ySca
 		hashMatch = m
 	}
 
+	// 1b. TLSH fuzzy similarity against the operator baseline (catches
+	// re-packed variants that exact-hash IOCs miss). Computed only when the
+	// file bytes are already in memory: tlsh.Write is not MultiWriter-safe
+	// (short writes) and its streaming state diverges from HashBytes, so
+	// oversize stream-hashed files deliberately skip fuzzy hashing — they
+	// are IOC-hash-only by design and stay within the memory budget.
+	tlshHash := ""
+	if len(fileData) >= minTLSHBytes {
+		if t, tErr := tlsh.HashBytes(fileData); tErr == nil {
+			tlshHash = t.String()
+		}
+	}
+	var fuzzyMatch *ioc.MatchResult
+	if tlshHash != "" {
+		fuzzyMatch = s.iocEngine.CheckFuzzy(tlshHash)
+	}
+
 	// 2. Check for known benign path suppression
 	mode := uint32(desc.Stat.Mode)
 	uid := uint32(desc.Stat.Uid)
-	isBenign, benignReason := s.iocEngine.IsKnownBenign(virtPath, uid)
+	isBenign, benignReason := s.iocEngine.IsKnownBenign(virtPath, uid, mode&0111 != 0)
 
 	// 3. Evaluate Path/Filename IOC matches (run for EVERY path)
 	pathMatch := s.iocEngine.CheckPath(virtPath)
@@ -134,16 +159,57 @@ func (s *Scanner) inspectFileWithOversize(ctx context.Context, path string, ySca
 
 	hHidden := CheckHiddenExecutableInSystemDirs(virtPath, mode, s.cfg)
 	hSUID := CheckSuspiciousSUID(virtPath, mode, s.cfg)
+	hFileCap := CheckFileCapabilities(virtPath, desc.File, mode, s.pkgDB, s.cfg)
 	hWorldWritable := CheckWorldWritableInEtc(virtPath, mode, s.cfg)
 	hKey := CheckSuspiciousPrivateKeyMaterial(virtPath, inspectData, s.pkgDB, s.cfg)
 	hScripts := CheckAllSuspiciousScriptContent(virtPath, inspectData, s.pkgDB, s.cfg, os.FileMode(mode))
+	// Registered domain IOCs referenced inside script/text content.
+	hDomainIOC := s.iocEngine.CheckContentDomains(inspectData)
 	hEntropyELF := CheckHighEntropyELF(virtPath, inspectData, s.cfg)
 	hEntropyScript := CheckHighEntropyScript(virtPath, inspectData, s.cfg)
 	hDecodes, decodeLayers, decodeYaraMatches := DecodeAndRescanWithYARA(ctx, virtPath, inspectData, s.pkgDB, s.cfg, s.memoryBudget, yScanner)
+
+	// Archive member scanning: compressed payloads re-run the script
+	// heuristics with per-member attribution (bounded extraction).
+	hArchiveMembers, archiveErr := scanArchiveMembers(ctx, s.memoryBudget, virtPath, inspectData, s.cfg, s.pkgDB)
+	if archiveErr != nil && ctx.Err() == nil {
+		s.archiveErrors.Add(1)
+		s.bus.PublishContext(ctx, events.Error{Time: time.Now(), Module: "archive", Path: virtPath, Err: archiveErr})
+	}
+	if len(hArchiveMembers) > 0 {
+		hDecodes = append(hDecodes, hArchiveMembers...)
+	}
 	hTrojanPkg := CheckTrojanedPackageBinary(virtPath, hashRes.Hashes.MD5, hashRes.Hashes.SHA256, s.pkgDB, s.cfg)
 	hELFMatches := AnalyzeELFExecutable(virtPath, inspectData, uint32(mode), s.pkgDB, s.cfg)
 
-	if hELF != nil || hHidden != nil || hSUID != nil || hWorldWritable != nil || hKey != nil || len(hScripts) > 0 || hEntropyELF != nil || hEntropyScript != nil || len(hDecodes) > 0 || hTrojanPkg != nil || len(hELFMatches) > 0 || len(decodeYaraMatches) > 0 {
+	// Cross-match statically extracted C2 endpoints against the IP IOC feed:
+	// an embedded malicious C2 target is corroboration, not a live connection.
+	for _, hm := range hELFMatches {
+		if hm == nil || len(hm.C2Endpoints) == 0 {
+			continue
+		}
+		for _, ep := range hm.C2Endpoints {
+			ipStr := ep
+			if i := strings.LastIndex(ep, ":"); i > 0 && !strings.Contains(ipStr[i+1:], ".") {
+				ipStr = ipStr[:i] // strip :port
+			}
+			ip := net.ParseIP(ipStr)
+			if ip == nil {
+				continue
+			}
+			if m := s.iocEngine.CheckIP(ip); m != nil {
+				hELFMatches = append(hELFMatches, &HeuristicMatch{
+					Name:     "Network_IOC_Static_C2_Reference",
+					Reason:   fmt.Sprintf("Unmanaged binary embeds C2 target %s matching a registered IP IOC (%s)", ep, m.Reason),
+					Score:    75,
+					Severity: report.SeverityWarning,
+				})
+				break
+			}
+		}
+	}
+
+	if hELF != nil || hHidden != nil || hSUID != nil || hFileCap != nil || hWorldWritable != nil || hKey != nil || len(hScripts) > 0 || hEntropyELF != nil || hEntropyScript != nil || len(hDecodes) > 0 || hTrojanPkg != nil || len(hELFMatches) > 0 || len(decodeYaraMatches) > 0 || hDomainIOC != nil || fuzzyMatch != nil {
 		hasOtherSignal = true
 	}
 
@@ -153,6 +219,7 @@ func (s *Scanner) inspectFileWithOversize(ctx context.Context, path string, ySca
 		hELF = nil
 		hHidden = nil
 		hSUID = nil
+		hFileCap = nil
 		hWorldWritable = nil
 		hKey = nil
 		hScripts = nil
@@ -162,6 +229,8 @@ func (s *Scanner) inspectFileWithOversize(ctx context.Context, path string, ySca
 		hTrojanPkg = nil
 		hELFMatches = nil
 		decodeYaraMatches = nil
+		hDomainIOC = nil
+		fuzzyMatch = nil
 		pathMatch = nil // Suppress path heuristics if known-good hash matches or oversize
 	}
 
@@ -179,6 +248,10 @@ func (s *Scanner) inspectFileWithOversize(ctx context.Context, path string, ySca
 				Data:      fileData,
 			}
 			matches, yErr := yScanner.Scan(target)
+			if yErr != nil {
+				s.signatureErrors.Add(1)
+				s.bus.PublishContext(ctx, events.Error{Time: time.Now(), Module: "yara", Path: virtPath, Err: yErr})
+			}
 			if yErr == nil && len(matches) > 0 {
 				yaraMatches = matches
 			}
@@ -265,6 +338,28 @@ func (s *Scanner) inspectFileWithOversize(ctx context.Context, path string, ySca
 		updateSeverity(pathMatch.Severity)
 	}
 
+	if hDomainIOC != nil {
+		matchedReasons = append(matchedReasons, hDomainIOC.Reason)
+		matchedRules = append(matchedRules, hDomainIOC.RuleName)
+		ruleSeverities[hDomainIOC.RuleName] = hDomainIOC.Severity.String()
+		totalScore += hDomainIOC.Score
+		if hDomainIOC.Score > maxRuleScore {
+			maxRuleScore = hDomainIOC.Score
+		}
+		updateSeverity(hDomainIOC.Severity)
+	}
+
+	if fuzzyMatch != nil {
+		matchedReasons = append(matchedReasons, fuzzyMatch.Reason)
+		matchedRules = append(matchedRules, fuzzyMatch.RuleName)
+		ruleSeverities[fuzzyMatch.RuleName] = fuzzyMatch.Severity.String()
+		totalScore += fuzzyMatch.Score
+		if fuzzyMatch.Score > maxRuleScore {
+			maxRuleScore = fuzzyMatch.Score
+		}
+		updateSeverity(fuzzyMatch.Severity)
+	}
+
 	var hasTruncatedScript bool
 	for _, hs := range hScripts {
 		if hs != nil {
@@ -295,7 +390,7 @@ func (s *Scanner) inspectFileWithOversize(ctx context.Context, path string, ySca
 		}
 	}
 
-	for _, hm := range []*HeuristicMatch{hELF, hHidden, hSUID, hWorldWritable, hKey, hEntropyELF, hEntropyScript, hTrojanPkg} {
+	for _, hm := range []*HeuristicMatch{hELF, hHidden, hSUID, hFileCap, hWorldWritable, hKey, hEntropyELF, hEntropyScript, hTrojanPkg} {
 		if hm != nil {
 			matchedReasons = append(matchedReasons, hm.Reason)
 			matchedRules = append(matchedRules, hm.Name)
@@ -352,7 +447,7 @@ func (s *Scanner) inspectFileWithOversize(ctx context.Context, path string, ySca
 	var yaraDeclaredStrength report.EvidenceStrength
 
 	for _, ym := range yaraMatches {
-		if isAllowlisted && ym.Severity < report.SeverityAlert {
+		if isAllowlisted && report.SeverityRank(ym.Severity) < report.SeverityRank(report.SeverityAlert) {
 			if skippedSuppressed != nil {
 				skippedSuppressed.Add(1)
 			}
@@ -402,8 +497,8 @@ func (s *Scanner) inspectFileWithOversize(ctx context.Context, path string, ySca
 			}
 		}
 
-		isDoc := strings.Contains(virtPath, ".dist-info/") || strings.Contains(virtPath, ".egg-info/") ||
-			strings.HasSuffix(virtPath, ".md") || strings.HasSuffix(virtPath, ".rst") || strings.HasSuffix(virtPath, ".txt")
+		isDoc := mode&0111 == 0 && (strings.Contains(virtPath, ".dist-info/") || strings.Contains(virtPath, ".egg-info/") ||
+			strings.HasSuffix(virtPath, ".md") || strings.HasSuffix(virtPath, ".rst") || strings.HasSuffix(virtPath, ".txt"))
 		isTestFixture := (isPkgOwned || strings.Contains(virtPath, "/usr/lib/") || strings.Contains(virtPath, "/usr/share/")) &&
 			(strings.Contains(virtPath, "/test/") || strings.Contains(virtPath, "/tests/") || strings.HasPrefix(base, "test_") || strings.Contains(base, "_test."))
 
@@ -487,6 +582,8 @@ func (s *Scanner) inspectFileWithOversize(ctx context.Context, path string, ySca
 		f := report.NewFinding("filesystem", highestSeverity, virtPath, reason, primaryRule)
 		if hashMatch != nil && hashMatch.IsHashMatch {
 			f.EvidenceStrength = report.StrengthDirect
+			f.Metadata["hash_match"] = true
+			f.Metadata["is_ioc_match"] = true
 		} else if hasExplicitAlertOrCritical && yaraDeclaredStrength == "" {
 			yaraDeclaredStrength = report.StrengthDirect
 		}
@@ -496,6 +593,9 @@ func (s *Scanner) inspectFileWithOversize(ctx context.Context, path string, ySca
 		f.Hashes["MD5"] = hashRes.Hashes.MD5
 		f.Hashes["SHA1"] = hashRes.Hashes.SHA1
 		f.Hashes["SHA256"] = hashRes.Hashes.SHA256
+		if tlshHash != "" {
+			f.Hashes["TLSH"] = tlshHash
+		}
 		// The displayed score anchors to the strongest single rule; additional
 		// matched rules add a bounded corroboration bonus (not a sum), so a
 		// handful of NOTICEs never presents as score 100. Severity derives from
@@ -522,7 +622,7 @@ func (s *Scanner) inspectFileWithOversize(ctx context.Context, path string, ySca
 		if hasTruncatedScript {
 			f.Metadata["script_scan_truncated"] = true
 		}
-		if len(inspectData) >= 512 && highestSeverity >= report.SeverityWarning {
+		if len(inspectData) >= 512 && report.SeverityRank(highestSeverity) >= report.SeverityRank(report.SeverityWarning) {
 			if ent := ShannonEntropy(inspectData); ent > 7.2 {
 				f.Metadata["high_entropy"] = true
 				f.Metadata["entropy"] = math.Round(ent*100) / 100
@@ -571,7 +671,7 @@ func (s *Scanner) inspectFileWithOversize(ctx context.Context, path string, ySca
 
 		pkgStatus := "unowned"
 		if isPkgOwned {
-			pkgStatus = "verified_package"
+			pkgStatus = "owned_unverified"
 		}
 
 		f.EvidenceRecord = &report.EvidenceRecord{
@@ -610,8 +710,8 @@ func (s *Scanner) inspectFileWithOversize(ctx context.Context, path string, ySca
 			}
 		}
 
-		isDoc := strings.Contains(virtPath, ".dist-info/") || strings.Contains(virtPath, ".egg-info/") ||
-			strings.HasSuffix(virtPath, ".md") || strings.HasSuffix(virtPath, ".rst") || strings.HasSuffix(virtPath, ".txt")
+		isDoc := mode&0111 == 0 && (strings.Contains(virtPath, ".dist-info/") || strings.Contains(virtPath, ".egg-info/") ||
+			strings.HasSuffix(virtPath, ".md") || strings.HasSuffix(virtPath, ".rst") || strings.HasSuffix(virtPath, ".txt"))
 		isTestFixture := (isPkgOwned || strings.Contains(virtPath, "/usr/lib/") || strings.Contains(virtPath, "/usr/share/")) &&
 			(strings.Contains(virtPath, "/test/") || strings.Contains(virtPath, "/tests/") || strings.HasPrefix(base, "test_") || strings.Contains(base, "_test."))
 
@@ -634,7 +734,7 @@ func (s *Scanner) inspectFileWithOversize(ctx context.Context, path string, ySca
 		// Operator false-positive filters: a known-benign rule hit on a
 		// filtered path downgrades to INFO with an auditable note. The
 		// finding stays visible — suppression is never silent.
-		if flt := s.fpFilters.Match(primaryRule, virtPath, reason); flt != nil {
+		if flt := s.fpFilters.Match(primaryRule, virtPath, reason); flt != nil && hashMatch == nil {
 			f.Severity = report.SeverityInfo
 			f.Verdict = report.VerdictSafe
 			f.Confidence = report.ConfidenceLow

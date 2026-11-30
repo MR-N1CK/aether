@@ -1,0 +1,16 @@
+{
+  "id": "MAL-ARC-414",
+  "name": "Tar.Gz Member Wget-Dropper",
+  "category": "MALICIOUS",
+  "subcategory": "16_archive_staged_payloads",
+  "target_path": "enum_stage.tgz",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "SUSPICIOUS",
+    "allowed_severities": [
+      "WARNING"
+    ],
+    "evidence_strength": "StrengthContextual",
+    "min_confidence": "MEDIUM"
+  }
+}

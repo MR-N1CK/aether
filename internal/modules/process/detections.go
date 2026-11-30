@@ -599,7 +599,11 @@ var interactiveShellOrTools = map[string]bool{
 
 // CheckProcessReverseShell checks if an interactive shell, script interpreter, or networking
 // tool has its standard input or output redirected to a network socket.
-func CheckProcessReverseShell(info *ProcessInfo, cfg *config.Config) *ProcessSignal {
+//
+// Unix-domain socketpairs (terminal and session IPC) are downgraded to a
+// NOTICE-class local-IPC observation when unixInodes is available; a nil set
+// (unreadable /proc/net/unix) fails closed and keeps the ALERT.
+func CheckProcessReverseShell(info *ProcessInfo, cfg *config.Config, unixInodes map[uint64]struct{}) *ProcessSignal {
 	if info == nil {
 		return nil
 	}
@@ -627,14 +631,14 @@ func CheckProcessReverseShell(info *ProcessInfo, cfg *config.Config) *ProcessSig
 			redirected = append(redirected, fmt.Sprintf("stdout: %s", info.StdoutTarget))
 		}
 
-		return &ProcessSignal{
+		return maybeDowngradeLocalIPC(&ProcessSignal{
 			RuleName:    "Process_Interactive_Reverse_Shell",
 			Reason:      fmt.Sprintf("Interactive process %s (PID %d) standard I/O redirected to network socket (%s)", info.Comm, info.PID, strings.Join(redirected, ", ")),
 			Score:       95,
 			Severity:    report.SeverityAlert,
 			IsPathBased: false,
 			IsStrong:    true,
-		}
+		}, info, unixInodes)
 	}
 
 	return nil
@@ -770,6 +774,20 @@ func ConsolidateProcessSignals(signals []*ProcessSignal, info *ProcessInfo, isCo
 	finding.Metadata["score"] = totalScore
 	finding.Metadata["signals_count"] = len(signals)
 	finding.Metadata["rule_severities"] = ruleSeverities
+	if hasIOCMatch {
+		// A composite rule name must not erase the exact-hash evidence that
+		// caused escalation, including custom IOC rule names.
+		finding.Metadata["hash_match"] = true
+		finding.Metadata["is_ioc_match"] = true
+		finding.EvidenceStrength = report.StrengthDirect
+		finding.Verdict = report.VerdictMalicious
+		finding.Confidence = report.ConfidenceHigh
+		finding.ConfidenceRationale = "Process executable matches a registered malicious hash IOC."
+		if finding.EvidenceRecord != nil {
+			finding.EvidenceRecord.EvidenceStrength = report.StrengthDirect
+			finding.EvidenceRecord.ConfidenceRationale = finding.ConfidenceRationale
+		}
+	}
 	if len(info.Cmdline) > 0 {
 		finding.Metadata["cmdline"] = strings.Join(info.Cmdline, " ")
 	}
@@ -784,7 +802,7 @@ func ConsolidateProcessSignals(signals []*ProcessSignal, info *ProcessInfo, isCo
 			finding.EvidenceRecord.ContextProfile = "container_namespace"
 		}
 		if len(ruleNames) == 1 && (ruleNames[0] == "Process_Deleted_Binary_Package_Upgrade" || ruleNames[0] == "Process_Deleted_Binary_Replaced") {
-			finding.EvidenceRecord.PackageStatus = "verified_package"
+			finding.EvidenceRecord.PackageStatus = "unknown"
 		}
 	}
 

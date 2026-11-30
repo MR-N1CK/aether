@@ -104,13 +104,14 @@
         "file_mode": { "type": "integer" },
         "owner_uid": { "type": "integer" },
         "package_name": { "type": "string" },
-        "package_status": { "type": "string", "enum": ["unowned", "verified_package", "modified_package"] },
+        "package_status": { "type": "string", "enum": ["unowned", "verified_package", "owned_unverified", "modified_package"] },
         "context_profile": { "type": "string", "enum": ["standard", "doc_metadata", "package_test", "build_tree"] },
         "corroborating_signals": { "type": "array", "items": { "type": "string" } },
         "contributing_detectors": { "type": "array", "items": { "type": "string" } },
         "confidence_rationale": { "type": "string" }
       }
     },
+    "members": {"type": "array", "items": {"$ref": "#"}, "description": "Concrete per-file evidence retained by a contextual group"},
     "confidence_rationale": {
       "type": "string",
       "description": "Explanation of assigned confidence"

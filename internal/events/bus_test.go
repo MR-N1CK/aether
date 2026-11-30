@@ -1,6 +1,8 @@
 package events_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -137,6 +139,98 @@ func TestEphemeralEventsCanDropWithoutBlocking(t *testing.T) {
 	}
 }
 
+func TestCriticalQueueIsBoundedAndCloseReportsLoss(t *testing.T) {
+	bus := events.NewEventBus()
+	sub := bus.Subscribe()
+	defer bus.Close()
+	finished := make(chan error, 1)
+	go func() {
+		for i := 0; i < 4096; i++ {
+			if err := bus.Publish(events.ModuleStarted{ModuleName: fmt.Sprint(i)}); err != nil {
+				finished <- err
+				return
+			}
+		}
+		finished <- nil
+	}()
+	select {
+	case err := <-finished:
+		if err == nil {
+			t.Fatal("critical publishers should apply backpressure when the bounded queue fills")
+		}
+	case <-time.After(100 * time.Millisecond):
+		// The unread subscription keeps the bounded publisher blocked.
+	}
+	sub.Close()
+	select {
+	case err := <-finished:
+		if err == nil {
+			t.Fatal("closing a blocked subscription must report delivery failure")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("closing subscription did not unblock publisher")
+	}
+	if got := sub.DroppedCritical(); got == 0 {
+		t.Fatal("closing a lagging subscriber must expose undelivered critical events")
+	}
+}
+
+func TestCriticalPublishHonorsCancellationAndGracefulShutdownDrains(t *testing.T) {
+	bus := events.NewEventBus()
+	sub := bus.Subscribe()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := bus.PublishContext(ctx, events.ModuleStarted{ModuleName: "cancelled"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled publish returned %v", err)
+	}
+	sub.Close()
+	bus.Close()
+
+	bus = events.NewEventBus()
+	sub = bus.Subscribe()
+	var received atomic.Int64
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range sub.Events() {
+			received.Add(1)
+		}
+	}()
+	for i := 0; i < 5000; i++ {
+		if err := bus.Publish(events.ModuleStarted{ModuleName: fmt.Sprint(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := bus.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if got := received.Load(); got != 5000 {
+		t.Fatalf("shutdown delivered %d/5000 critical events", got)
+	}
+}
+
+func TestShutdownDeadlineReportsUndeliveredCriticalEvents(t *testing.T) {
+	bus := events.NewEventBus()
+	sub := bus.Subscribe()
+	defer sub.Close()
+	for i := 0; i < 1200; i++ {
+		if err := bus.Publish(events.ModuleStarted{ModuleName: "blocked"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	defer cancel()
+	if err := bus.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("shutdown error = %v", err)
+	}
+	if sub.DroppedCritical() == 0 {
+		t.Fatal("aborted critical delivery was not counted")
+	}
+}
+
 func TestComputeVerdict(t *testing.T) {
 	if v, _ := events.ComputeVerdict(nil, 0, 0, 0, 0); v != events.VerdictClean {
 		t.Errorf("expected CLEAN, got %s", v)
@@ -216,7 +310,39 @@ func TestCoverageStats_DenominatorAndPercentage(t *testing.T) {
 	}
 
 	emptyCov := events.CoverageStats{}
-	if pct := emptyCov.CoveragePercentage(); pct != 100.0 {
-		t.Fatalf("expected 100.0%% for zero-file empty coverage, got %.2f%%", pct)
+	if pct := emptyCov.CoveragePercentage(); pct != 0.0 {
+		t.Fatalf("expected 0.0%% for zero-file empty coverage, got %.2f%%", pct)
+	}
+}
+
+func TestComputeVerdict_NeutralWarningsPosture(t *testing.T) {
+	neutral := []string{"Persistence_Firewall_Unowned_Config", "Persistence_SSH_RC_Exec"}
+	warning := func(rule string) report.Finding {
+		return report.Finding{
+			Module:   "persistence",
+			Severity: report.SeverityWarning,
+			Path:     "/etc/x",
+			Reason:   "contextual deviation",
+			RuleName: rule,
+		}
+	}
+
+	// Lone contextual warnings must NOT force SUSPICIOUS (real hosts carry
+	// these routinely — measured 26 of 28 warnings were noise, 2026-11-21).
+	findings := []report.Finding{warning("Persistence_Firewall_Unowned_Config")}
+	if v, reason := events.ComputeVerdict(findings, 0, 1, 0, 3, nil, neutral); v != events.VerdictClean {
+		t.Errorf("expected CLEAN for a single contextual warning, got %s (%s)", v, reason)
+	}
+
+	// Many contextual warnings crossing the notices threshold escalate.
+	findings = append(findings, warning("Persistence_SSH_RC_Exec"), warning("Persistence_Firewall_Unowned_Config"))
+	if v, _ := events.ComputeVerdict(findings, 0, 3, 0, 3, nil, neutral); v != events.VerdictSuspicious {
+		t.Errorf("expected SUSPICIOUS when contextual warnings accumulate past threshold, got %s", v)
+	}
+
+	// One strong warning (rule outside the neutral list) escalates at once.
+	strong := []report.Finding{warning("Persistence_Reverse_Shell_Primitive")}
+	if v, _ := events.ComputeVerdict(strong, 0, 1, 0, 3, nil, neutral); v != events.VerdictSuspicious {
+		t.Errorf("expected SUSPICIOUS for a strong warning, got %s", v)
 	}
 }

@@ -1,0 +1,18 @@
+{
+  "id": "BENIGN-CFG3-486",
+  "name": "default-site.conf (package-owned web config)",
+  "category": "BENIGN",
+  "subcategory": "42_benign_owned_web",
+  "target_path": "default-site.conf",
+  "is_package_owned": true,
+  "expected": {
+    "verdict": "SAFE",
+    "allowed_severities": [
+      "INFO",
+      "NOTICE"
+    ],
+    "evidence_strength": "StrengthContextual",
+    "min_confidence": "LOW"
+  },
+  "package_name": "nginx-common"
+}

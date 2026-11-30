@@ -1,0 +1,17 @@
+{
+  "id": "BENIGN-ARC-454",
+  "name": "Zip of Documentation",
+  "category": "BENIGN",
+  "subcategory": "32_benign_archives",
+  "target_path": "docs.zip.b64",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "SAFE",
+    "allowed_severities": [
+      "INFO",
+      "NOTICE"
+    ],
+    "evidence_strength": "StrengthContextual",
+    "min_confidence": "LOW"
+  }
+}

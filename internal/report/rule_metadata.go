@@ -327,6 +327,272 @@ func init() {
 		ConfidenceMedium,
 		StrengthContextual)
 
+	mustRegister("Persistence_DBUS_Unowned_Service",
+		"Unowned D-Bus Activation Service",
+		"A D-Bus activation service or policy file is not owned by any package. D-Bus activation launches services as root on demand when a client calls the bus name — an unowned service definition is a root-equivalent persistence trigger with no long-running process to spot.",
+		[]MITREMapping{
+			{Tactic: "Persistence", Technique: "T1543", TechniqueName: "Create or Modify System Process"},
+			{Tactic: "Privilege Escalation", Technique: "T1543", TechniqueName: "Create or Modify System Process"},
+		},
+		[]string{
+			"Identify the service Exec target and verify its origin and hash.",
+			"Compare the file against a pristine package set and remove unexplained definitions.",
+		},
+		ConfidenceMedium,
+		StrengthContextual)
+
+	mustRegister("Persistence_Polkit_Unowned_Rule",
+		"Unowned polkit Rules File",
+		"A polkit rules file is not owned by any package. polkit decides root-equivalent authorization for every privileged action on the desktop; a tampered rules file can grant silent root access or spawn helpers.",
+		[]MITREMapping{
+			{Tactic: "Privilege Escalation", Technique: "T1548", TechniqueName: "Abuse Elevation Control Mechanism"},
+		},
+		[]string{
+			"Review the rules file for allow-any rules and polkit.spawn helpers.",
+			"Restore the file from the owning package and audit polkit log entries.",
+		},
+		ConfidenceMedium,
+		StrengthContextual)
+
+	mustRegister("Persistence_Polkit_Volatile_Spawn",
+		"polkit Rule Spawns Volatile-Path Helper",
+		"A polkit rules file invokes polkit.spawn or polkit.exec against a volatile path. The spawned helper runs outside the package set with polkit privileges — a confirmed root-equivalent on-demand execution primitive.",
+		[]MITREMapping{
+			{Tactic: "Privilege Escalation", Technique: "T1548", TechniqueName: "Abuse Elevation Control Mechanism"},
+			{Tactic: "Execution", Technique: "T1059", TechniqueName: "Command and Scripting Interpreter"},
+		},
+		[]string{
+			"Locate and capture the spawned helper binary before removal.",
+			"Remove the spawning rule and sweep /tmp, /var/tmp and /dev/shm for the referenced helper.",
+		},
+		ConfidenceHigh,
+		StrengthDirect)
+
+	mustRegister("Persistence_Polkit_Spawn_Rule",
+		"polkit Rule Invokes External Helper",
+		"A polkit rules file invokes an external helper process via polkit.spawn or polkit.exec. Legitimate deployments rarely need it; combined with an unowned rules file it is a privilege-escalation primitive.",
+		[]MITREMapping{
+			{Tactic: "Privilege Escalation", Technique: "T1548", TechniqueName: "Abuse Elevation Control Mechanism"},
+		},
+		[]string{
+			"Verify the helper path is package-owned and the rule is administrator-intended.",
+			"Remove the rule if the helper cannot be accounted for.",
+		},
+		ConfidenceMedium,
+		StrengthContextual)
+
+	mustRegister("Persistence_NM_Dispatcher_Unowned_Script",
+		"Unowned NetworkManager Dispatcher Script",
+		"A NetworkManager dispatcher script is not owned by any package. Dispatcher scripts run as root on every interface state change — connect, roam, renew — giving an implant repeated privileged execution without a service.",
+		[]MITREMapping{
+			{Tactic: "Persistence", Technique: "T1543", TechniqueName: "Create or Modify System Process"},
+			{Tactic: "Persistence", Technique: "T1037", TechniqueName: "Boot or Logon Autostart Execution"},
+		},
+		[]string{
+			"Inspect the script body for download and execution behavior and C2 endpoints.",
+			"Remove the script or restore it from the owning package.",
+		},
+		ConfidenceMedium,
+		StrengthContextual)
+
+	mustRegister("Persistence_DHCP_Hook_Unowned_Script",
+		"Unowned DHCP Client Hook Script",
+		"A dhclient enter or exit hook script is not owned by any package. DHCP hooks execute as root on lease events — every renew is a free privileged execution tick for an implant.",
+		[]MITREMapping{
+			{Tactic: "Persistence", Technique: "T1037", TechniqueName: "Boot or Logon Autostart Execution"},
+			{Tactic: "Privilege Escalation", Technique: "T1548", TechniqueName: "Abuse Elevation Control Mechanism"},
+		},
+		[]string{
+			"Inspect the hook body and compare against the isc-dhcp package baseline.",
+			"Remove unexplained hook scripts.",
+		},
+		ConfidenceMedium,
+		StrengthContextual)
+
+	mustRegister("Persistence_GRUB_CMDLINE_Init",
+		"GRUB Kernel Commandline Init Redirection",
+		"The GRUB kernel commandline redirects PID 1 (init), drops into a pre-boot shell (rd.break), or overrides rdinit. This is the earliest code a tampered host runs — it persists before any on-disk scanner service and can mount anti-forensic behavior.",
+		[]MITREMapping{
+			{Tactic: "Persistence", Technique: "T1542", TechniqueName: "Pre-OS Boot"},
+			{Tactic: "Defense Evasion", Technique: "T1562", TechniqueName: "Impair Defenses"},
+		},
+		[]string{
+			"Inspect /etc/default/grub and /etc/grub.d for the injected commandline and regenerate the configuration.",
+			"Verify the bootloader configuration against the packaged defaults and re-install grub if modified.",
+		},
+		ConfidenceHigh,
+		StrengthDirect)
+
+	mustRegister("Persistence_GRUB_Unowned_Script",
+		"Unowned GRUB Boot Script",
+		"A script in /etc/grub.d is not owned by any package. These scripts generate the boot configuration; an injected script can persist kernel commandline tampering or load attacker initramfs modules on every boot.",
+		[]MITREMapping{
+			{Tactic: "Persistence", Technique: "T1542", TechniqueName: "Pre-OS Boot"},
+		},
+		[]string{
+			"Compare the script against the grub package baseline and regenerate grub.cfg.",
+			"Remove unexplained scripts and verify the generated grub.cfg.",
+		},
+		ConfidenceMedium,
+		StrengthContextual)
+
+	mustRegister("Persistence_InitRAMFS_Unowned_Hook",
+		"Unowned initramfs Hook Script",
+		"An initramfs hook script is not owned by any package. initramfs hooks run inside the early userspace with full root privileges before the real root is mounted — a stealthy persistence layer invisible to running-process inspection.",
+		[]MITREMapping{
+			{Tactic: "Persistence", Technique: "T1542", TechniqueName: "Pre-OS Boot"},
+		},
+		[]string{
+			"Regenerate the initramfs after removing unexplained hooks and verify the image contents.",
+			"Compare hook scripts against the initramfs-tools and mkinitcpio package baselines.",
+		},
+		ConfidenceMedium,
+		StrengthContextual)
+
+	mustRegister("Persistence_Hosts_Security_Vendor_Block",
+		"Security Vendor Domains Blackholed in hosts File",
+		"The hosts file maps security vendor domains to 0.0.0.0 or localhost — a deliberate blindfolding of EDR and AV update and telemetry channels that accompanies most ransomware and destructive operations.",
+		[]MITREMapping{
+			{Tactic: "Defense Evasion", Technique: "T1562", TechniqueName: "Impair Defenses"},
+			{Tactic: "Impact", Technique: "T1565", TechniqueName: "Data Manipulation"},
+		},
+		[]string{
+			"Remove the blackhole entries and restore the packaged hosts file.",
+			"Immediately verify EDR and AV connectivity after restoration and investigate how the file was modified.",
+		},
+		ConfidenceHigh,
+		StrengthDirect)
+
+	mustRegister("Persistence_NSSwitch_Exotic_Module",
+		"Exotic Identity Source in nsswitch.conf",
+		"nsswitch.conf resolves system identity (passwd, group, shadow) through a non-standard source module. A tampered NSS configuration can spoof users, shadow UID 0 accounts, or load attacker libraries during every identity lookup.",
+		[]MITREMapping{
+			{Tactic: "Defense Evasion", Technique: "T1562", TechniqueName: "Impair Defenses"},
+			{Tactic: "Persistence", Technique: "T1543", TechniqueName: "Create or Modify System Process"},
+		},
+		[]string{
+			"Review the module source against the packaged nsswitch.conf.",
+			"Verify any custom NSS module libraries for origin and package ownership.",
+		},
+		ConfidenceMedium,
+		StrengthContextual)
+
+	mustRegister("Persistence_Firewall_Unowned_Config",
+		"Unowned Persisted Firewall Rules",
+		"A persisted firewall rules file (iptables, nftables, ufw) is not owned by any package. Firewall persistence can hide C2 channels via NAT redirection and silently re-apply attacker rules on every boot.",
+		[]MITREMapping{
+			{Tactic: "Defense Evasion", Technique: "T1562", TechniqueName: "Impair Defenses"},
+			{Tactic: "Command and Control", Technique: "T1090", TechniqueName: "Proxy"},
+		},
+		[]string{
+			"Review the rule set for DNAT or REDIRECT entries and unknown accept rules.",
+			"Restore the rules from the owning package and re-apply the verified policy.",
+		},
+		ConfidenceMedium,
+		StrengthContextual)
+
+	mustRegister("Persistence_SSH_RC_Exec",
+		"SSH rc Auto-Execution File",
+		"The per-user .ssh/rc file executes on every interactive SSH session. An unowned rc file is session-persistent execution without any authorized_keys footprint and survives key rotation.",
+		[]MITREMapping{
+			{Tactic: "Persistence", Technique: "T1037", TechniqueName: "Boot or Logon Autostart Execution"},
+			{Tactic: "Command and Control", Technique: "T1572", TechniqueName: "Protocol Tunneling"},
+		},
+		[]string{
+			"Inspect the rc file body and correlate with SSH session logs.",
+			"Remove the file if the user did not intentionally configure it.",
+		},
+		ConfidenceMedium,
+		StrengthContextual)
+
+	mustRegister("Fuzzy_Similarity_Match",
+		"Fuzzy Similarity Match Against Known Artifact (TLSH)",
+		"The file's TLSH fuzzy hash is close to a baseline artifact supplied by the operator. Fuzzy hashing catches re-packed, re-compiled, or lightly-mutated malware variants that exact cryptographic hash IOCs miss — the distance value distinguishes near-identical variants (distance <= 30) from same-family re-packs (<= 60).",
+		[]MITREMapping{
+			{Tactic: "Defense Evasion", Technique: "T1027", TechniqueName: "Obfuscated Files or Information"},
+			{Tactic: "Execution", Technique: "T1204", TechniqueName: "User Execution"},
+		},
+		[]string{
+			"Compare the fuzzy-matched baseline artifact's report with this file's behavioral findings.",
+			"Quarantine the file pending analysis; treat a near-identical variant (distance <= 30) as confirmed.",
+			"Add the file's exact SHA-256 to the blocklist once verified.",
+		},
+		ConfidenceMedium,
+		StrengthContextual)
+
+	mustRegister("Script_Known_Bad_Domain_Reference",
+		"Known-Malicious Domain Reference in Script Content",
+		"The file's content references a registered domain IOC (exact FQDN or subdomain match). Malicious scripts and droppers routinely phone home to indicator-listed C2 or staging domains; a reference in content corroborates a threat even before any network connection is observed.",
+		[]MITREMapping{
+			{Tactic: "Command and Control", Technique: "T1071", TechniqueName: "Application Layer Protocol"},
+			{Tactic: "Command and Control", Technique: "T1568", TechniqueName: "Dynamic Resolution"},
+		},
+		[]string{
+			"Review the full file content and check which domain reference triggered the match.",
+			"Search host and proxy logs for historical connections to the indicator domain.",
+			"Quarantine the file and sweep the host for the referenced domain in scripts, crontabs, and unit files.",
+		},
+		ConfidenceMedium,
+		StrengthContextual)
+
+	mustRegister("Network_IOC_Static_C2_Reference",
+		"Embedded C2 Endpoint Matches Registered IP IOC",
+		"An unmanaged ELF binary embeds a hardcoded C2 target (ip:port) that matches a registered IP IOC. Compiled implants carry their command-and-control address inside the binary; matching it against the indicator feed links this artifact to a known campaign infrastructure.",
+		[]MITREMapping{
+			{Tactic: "Command and Control", Technique: "T1095", TechniqueName: "Non-Application Layer Protocol"},
+			{Tactic: "Command and Control", Technique: "T1571", TechniqueName: "Non-Standard Port"},
+		},
+		[]string{
+			"Block the indicator IP at the perimeter and add it to network watchlists.",
+			"Quarantine the binary and capture a memory sample before containment if the process may be live.",
+			"Review firewall and flow logs for historical sessions to the embedded C2 target.",
+		},
+		ConfidenceMedium,
+		StrengthContextual)
+
+	mustRegister("Heuristic_File_Capability_Volatile",
+		"Executable File Capability in Volatile or World-Writable Directory",
+		"An executable carries a file capability xattr (setcap) while living in a volatile directory (/tmp, /var/tmp, /dev/shm, /run) or a world-writable parent. File capabilities grant kernel-level privileges without the SUID bit, silently bypassing mode-bit privilege checks; combined with a writable location any local user can replace or invoke the privileged binary, making this a direct privilege-escalation primitive.",
+		[]MITREMapping{
+			{Tactic: "Privilege Escalation", Technique: "T1548.001", TechniqueName: "Setuid and Setgid"},
+			{Tactic: "Privilege Escalation", Technique: "T1068", TechniqueName: "Exploitation for Privilege Escalation"},
+		},
+		[]string{
+			"Inspect the capability set with `getcap <path>` and identify which process created the file.",
+			"Remove the capability using `setcap -r <path>` after capturing a copy for analysis.",
+			"Restrict the directory permissions and audit all files with capabilities using `getcap -r /`.",
+		},
+		ConfidenceHigh,
+		StrengthDirect)
+
+	mustRegister("Heuristic_File_Capability_Dangerous",
+		"Dangerous File Capability on Unowned Executable",
+		"An executable outside package management carries dangerous capability bits (cap_sys_admin, cap_sys_ptrace, cap_bpf, cap_dac_override, cap_setuid, and related). These bits grant near-root privileges — kernel tampering, arbitrary process memory access, full filesystem override, or eBPF program loading — and are a common stealth replacement for SUID drops because most scanners only check permission bits.",
+		[]MITREMapping{
+			{Tactic: "Privilege Escalation", Technique: "T1548.001", TechniqueName: "Setuid and Setgid"},
+			{Tactic: "Privilege Escalation", Technique: "T1068", TechniqueName: "Exploitation for Privilege Escalation"},
+		},
+		[]string{
+			"Verify the binary's origin and hash against a known-good copy of the same software.",
+			"Remove the capability using `setcap -r <path>` if the privilege grant is not documented and required.",
+			"Sweep the host with `getcap -r / 2>/dev/null` to enumerate every capability-bearing file.",
+		},
+		ConfidenceMedium,
+		StrengthDirect)
+
+	mustRegister("Heuristic_File_Capability_Present",
+		"File Capability on Unmanaged Executable",
+		"An executable outside package management carries a file capability xattr. While the granted capability is not in the dangerous set, unmanaged capability grants widen the host privilege surface and should be reviewed against the operator's baseline.",
+		[]MITREMapping{
+			{Tactic: "Privilege Escalation", Technique: "T1548.001", TechniqueName: "Setuid and Setgid"},
+		},
+		[]string{
+			"Confirm the capability grant is intentional and matches the operator baseline.",
+			"Remove the capability using `setcap -r <path>` if it is unnecessary.",
+		},
+		ConfidenceMedium,
+		StrengthContextual)
+
 	mustRegister("Process_Memfd_Execution",
 		"Memory Execution / Unlinked Binary",
 		"A running process executable has been unlinked from disk or executed entirely out of an anonymous in-memory file descriptor (memfd_create).",

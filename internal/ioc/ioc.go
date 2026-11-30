@@ -15,6 +15,8 @@ import (
 	"aether/internal/config"
 	"aether/internal/report"
 	"aether/internal/safeopen"
+
+	tlsh "github.com/glaslos/tlsh"
 )
 
 // IOCType indicates the category of indicator of compromise.
@@ -55,12 +57,16 @@ type Engine interface {
 	CheckHash(hashVal string) *MatchResult
 	CheckPath(path string) *MatchResult
 	CheckIP(ip net.IP) *IPMatchResult
+	CheckContentDomains(data []byte) *MatchResult
+	CheckFuzzy(tlshHash string) *MatchResult
 	IsAllowlisted(sha256Hash string) (bool, string)
-	IsKnownBenign(path string, ownerUID uint32) (bool, string)
+	IsKnownBenign(path string, ownerUID uint32, isExec bool) (bool, string)
 	HashRuleCount() int
 	PatternRuleCount() int
 	BenignRuleCount() int
 	IPRuleCount() int
+	DomainRuleCount() int
+	FuzzyRuleCount() int
 	SourceSummary() []SourceInfo
 }
 
@@ -70,6 +76,8 @@ type RealEngine struct {
 	hashRules    map[string]HashRule // lowercase hash -> rule
 	patternRules []PatternRule
 	ipRules      []IPRule
+	domainRules  []DomainRule
+	fuzzyRules   []FuzzyRule
 	benignRules  []BenignRule
 	sources      []SourceInfo
 	allowlist    *Allowlist
@@ -197,6 +205,13 @@ func (e *RealEngine) LoadBuiltin() error {
 	}
 	e.benignRules = append(e.benignRules, benignRules...)
 	e.addSourceLocked("builtin:known_benign", len(benignRules), "Benign", "builtin")
+
+	dRules, err := ParseDomainFile(strings.NewReader(builtinDemoDomain), "builtin_domains.txt")
+	if err != nil {
+		return err
+	}
+	e.domainRules = append(e.domainRules, dRules...)
+	e.addSourceLocked("builtin:demo_domains", len(dRules), "Domain", "builtin")
 	return nil
 }
 
@@ -247,6 +262,42 @@ func (e *RealEngine) loadFileLocked(path string) error {
 		e.ipRules = append(e.ipRules, ipRules...)
 		e.addSourceLocked(path, len(ipRules), "IP", "imported")
 		e.logger.Debug("loaded IP IOCs", slog.String("file", path), slog.Int("count", len(ipRules)))
+		return nil
+
+	case ".domains":
+		f, err := safeopen.OpenReadOnly(path)
+		if err != nil {
+			e.logger.Warn("cannot read domain IOC file", slog.String("path", path), slog.Any("error", err))
+			return err
+		}
+		defer f.Close()
+
+		dRules, err := ParseDomainFile(f, filepath.Base(path))
+		if err != nil {
+			e.logger.Warn("error parsing domain file", slog.String("path", path), slog.Any("error", err))
+			return err
+		}
+		e.domainRules = append(e.domainRules, dRules...)
+		e.addSourceLocked(path, len(dRules), "Domain", "imported")
+		e.logger.Debug("loaded domain IOCs", slog.String("file", path), slog.Int("count", len(dRules)))
+		return nil
+
+	case ".tlsh":
+		f, err := safeopen.OpenReadOnly(path)
+		if err != nil {
+			e.logger.Warn("cannot read fuzzy baseline file", slog.String("path", path), slog.Any("error", err))
+			return err
+		}
+		defer f.Close()
+
+		fRules, err := ParseFuzzyBaseline(f, filepath.Base(path))
+		if err != nil {
+			e.logger.Warn("error parsing fuzzy baseline", slog.String("path", path), slog.Any("error", err))
+			return err
+		}
+		e.fuzzyRules = append(e.fuzzyRules, fRules...)
+		e.addSourceLocked(path, len(fRules), "Fuzzy", "imported")
+		e.logger.Debug("loaded fuzzy baseline", slog.String("file", path), slog.Int("count", len(fRules)))
 		return nil
 
 	case ".yaml", ".yml":
@@ -368,12 +419,24 @@ func (e *RealEngine) IsAllowlisted(sha256Hash string) (bool, string) {
 
 // IsKnownBenign checks if the path matches known-benign patterns (e.g. tool caches).
 // If the matching rule specifies OwnerMatchesNameUID, the UID is extracted from a
-// regex capture group and verified against ownerUID.
-func (e *RealEngine) IsKnownBenign(path string, ownerUID uint32) (bool, string) {
+// regex capture group and verified against ownerUID. Rules may also constrain the
+// file type they suppress via ExecutableOnly/NonExecutableOnly: build-tool staging
+// directories are only trusted as a whole for non-executable artifacts, while
+// executable payloads must additionally match the tool's canonical output layout —
+// otherwise an attacker-staged binary inside a poison-named cache directory would
+// silently lose its strongest volatile-path signal.
+func (e *RealEngine) IsKnownBenign(path string, ownerUID uint32, isExec bool) (bool, string) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 
 	for _, rule := range e.benignRules {
+		if rule.ExecutableOnly && !isExec {
+			continue
+		}
+		if rule.NonExecutableOnly && isExec {
+			continue
+		}
+
 		matches := rule.Regex.FindStringSubmatch(path)
 		if len(matches) == 0 {
 			matches = rule.Regex.FindStringSubmatch(filepath.Base(path))
@@ -449,6 +512,114 @@ func (e *RealEngine) CheckIP(ip net.IP) *IPMatchResult {
 	return nil
 }
 
+// CheckContentDomains scans script/text content for references to registered
+// domain indicators (dot-boundary matches; subdomains match their base).
+// Returns nil when no domain rules are loaded or no domain is referenced.
+// The haystack is lowercased once — bounded by the caller's data window.
+func (e *RealEngine) CheckContentDomains(data []byte) *MatchResult {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+
+	if len(e.domainRules) == 0 || len(data) == 0 {
+		return nil
+	}
+	if len(data) > maxDomainScanBytes {
+		data = data[:maxDomainScanBytes]
+	}
+	haystack := make([]byte, len(data))
+	for i, c := range data {
+		if c >= 'A' && c <= 'Z' {
+			c += 32
+		}
+		haystack[i] = c
+	}
+
+	for _, rule := range e.domainRules {
+		if MatchDomainAt(haystack, rule.Domain, 0) {
+			score := 70 // WARNING
+			if rule.Confidence == "high" {
+				score = 90 // ALERT
+			}
+			return &MatchResult{
+				RuleName: "Script_Known_Bad_Domain_Reference",
+				Reason:   domainMatchReason(rule.Domain, rule.Comment),
+				Score:    score,
+				Severity: report.SeverityWarning,
+			}
+		}
+	}
+	return nil
+}
+
+// DomainRuleCount returns total registered domain indicators.
+func (e *RealEngine) DomainRuleCount() int {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return len(e.domainRules)
+}
+
+// Fuzzy similarity thresholds (TLSH distance units): <=30 is a near-identical
+// variant (ALERT), <=60 is a same-family re-pack (WARNING). Beyond 60 the
+// hashes are unrelated.
+const (
+	fuzzyAlertDistance   = 30
+	fuzzyWarningDistance = 60
+)
+
+// CheckFuzzy compares a file's TLSH hash against the operator fuzzy baseline.
+// This catches re-packed/variant malware families that exact-hash IOCs miss.
+func (e *RealEngine) CheckFuzzy(tlshHash string) *MatchResult {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+
+	if len(e.fuzzyRules) == 0 || tlshHash == "" {
+		return nil
+	}
+	fileHash, err := tlsh.ParseStringToTlsh(tlshHash)
+	if err != nil {
+		return nil
+	}
+	for _, rule := range e.fuzzyRules {
+		base, err := tlsh.ParseStringToTlsh(rule.Hash)
+		if err != nil {
+			continue
+		}
+		distance := fileHash.Diff(base)
+		if distance <= fuzzyWarningDistance {
+			score := 60 // WARNING
+			if distance <= fuzzyAlertDistance {
+				score = 85 // ALERT
+			}
+			return &MatchResult{
+				RuleName: "Fuzzy_Similarity_Match",
+				Reason:   fmt.Sprintf("TLSH fuzzy match against baseline %q (distance %d, %s)", rule.Name, distance, fuzzyRelation(distance)),
+				Score:    score,
+				Severity: report.SeverityWarning,
+			}
+		}
+	}
+	return nil
+}
+
+// FuzzyRuleCount returns total registered fuzzy baseline hashes.
+func (e *RealEngine) FuzzyRuleCount() int {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return len(e.fuzzyRules)
+}
+
+func fuzzyRelation(distance int) string {
+	if distance <= fuzzyAlertDistance {
+		return "near-identical variant"
+	}
+	return "same-family re-pack"
+}
+
+// maxDomainScanBytes bounds the domain content scan window (matches the
+// script-chunk scan budget philosophy: head of the file is where references
+// live; deep scans of huge files stay with YARA and heuristics).
+const maxDomainScanBytes = 2 * 1024 * 1024
+
 // HashRuleCount returns total registered hash signatures.
 func (e *RealEngine) HashRuleCount() int {
 	e.mu.RLock()
@@ -498,18 +669,24 @@ func (e *RealEngine) SourceSummary() []SourceInfo {
 // StubEngine fallback for minimal testing.
 type StubEngine struct{}
 
-func NewStubEngine() Engine                                                     { return &StubEngine{} }
-func (s *StubEngine) LoadDirectory(dir string) error                            { return nil }
-func (s *StubEngine) LoadFile(path string) error                                { return nil }
-func (s *StubEngine) LoadBuiltin() error                                        { return nil }
-func (s *StubEngine) LoadAllowlist(path string) error                           { return nil }
-func (s *StubEngine) CheckHash(hashVal string) *MatchResult                     { return nil }
-func (s *StubEngine) CheckPath(path string) *MatchResult                        { return nil }
-func (s *StubEngine) CheckIP(ip net.IP) *IPMatchResult                          { return nil }
-func (s *StubEngine) IsAllowlisted(sha256Hash string) (bool, string)            { return false, "" }
-func (s *StubEngine) IsKnownBenign(path string, ownerUID uint32) (bool, string) { return false, "" }
-func (s *StubEngine) HashRuleCount() int                                        { return 0 }
-func (s *StubEngine) PatternRuleCount() int                                     { return 0 }
-func (s *StubEngine) BenignRuleCount() int                                      { return 0 }
-func (s *StubEngine) IPRuleCount() int                                          { return 0 }
-func (s *StubEngine) SourceSummary() []SourceInfo                               { return nil }
+func NewStubEngine() Engine                                          { return &StubEngine{} }
+func (s *StubEngine) LoadDirectory(dir string) error                 { return nil }
+func (s *StubEngine) LoadFile(path string) error                     { return nil }
+func (s *StubEngine) LoadBuiltin() error                             { return nil }
+func (s *StubEngine) LoadAllowlist(path string) error                { return nil }
+func (s *StubEngine) CheckHash(hashVal string) *MatchResult          { return nil }
+func (s *StubEngine) CheckPath(path string) *MatchResult             { return nil }
+func (s *StubEngine) CheckIP(ip net.IP) *IPMatchResult               { return nil }
+func (s *StubEngine) IsAllowlisted(sha256Hash string) (bool, string) { return false, "" }
+func (s *StubEngine) IsKnownBenign(path string, ownerUID uint32, isExec bool) (bool, string) {
+	return false, ""
+}
+func (s *StubEngine) CheckContentDomains(data []byte) *MatchResult { return nil }
+func (s *StubEngine) DomainRuleCount() int                         { return 0 }
+func (s *StubEngine) CheckFuzzy(tlshHash string) *MatchResult      { return nil }
+func (s *StubEngine) FuzzyRuleCount() int                          { return 0 }
+func (s *StubEngine) HashRuleCount() int                           { return 0 }
+func (s *StubEngine) PatternRuleCount() int                        { return 0 }
+func (s *StubEngine) BenignRuleCount() int                         { return 0 }
+func (s *StubEngine) IPRuleCount() int                             { return 0 }
+func (s *StubEngine) SourceSummary() []SourceInfo                  { return nil }

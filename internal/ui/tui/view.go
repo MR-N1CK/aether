@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"math"
 	"path/filepath"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 
 	"aether/internal/events"
 	"aether/internal/report"
+	"aether/internal/ui/plain"
 	"aether/internal/ui/theme"
 	"aether/internal/yara"
 )
@@ -32,14 +34,6 @@ func (m Model) View() string {
 		}
 	}
 
-	if m.showPalette {
-		return m.renderCommandPalette()
-	}
-
-	if m.confirmQuit {
-		return m.renderQuitConfirm()
-	}
-
 	var baseView string
 	switch m.state {
 	case stateSplash:
@@ -54,9 +48,17 @@ func (m Model) View() string {
 		baseView = m.renderDashboard()
 	}
 
+	// Floating overlays composite on top of the frame instead of replacing it:
+	// the palette, quit confirmation, and toasts all preserve scan context.
+	if m.showPalette {
+		return overlayCenter(baseView, m.renderCommandPalette())
+	}
+	if m.confirmQuit {
+		return overlayCenter(baseView, m.renderQuitConfirm())
+	}
+
 	if m.toastMessage != "" && time.Now().Before(m.toastUntil) {
-		toast := m.theme.ToastBox.Render("  ✓ " + m.toastMessage + "  ")
-		baseView = baseView + "\n" + toast
+		baseView = overlayBottomRight(baseView, m.renderToast())
 	}
 
 	return baseView
@@ -169,6 +171,14 @@ func (m Model) renderDashboard() string {
 	if m.filesPerSec > 0 {
 		spark := m.renderSparkline(m.velocitySamples)
 		statText += fmt.Sprintf("      Velocity: %.0f files/sec [%s]", m.filesPerSec, spark)
+		// Honest ETA: the walker reports how many regular files it has
+		// discovered so far; the estimate covers only that discovered work
+		// and is labeled with ≈ (DESIGN.md truthfulness contract).
+		if !m.scanFinished && m.discoveredFiles > m.filesScanned {
+			remaining := m.discoveredFiles - m.filesScanned
+			etaSec := time.Duration(float64(remaining)/m.filesPerSec) * time.Second
+			statText += fmt.Sprintf("      ETA ≈ %s (%s discovered)", m.formatDuration(etaSec), m.formatNumber(m.discoveredFiles))
+		}
 	}
 
 	barWidth := cardWidth - lipgloss.Width(statText) - 10
@@ -186,8 +196,18 @@ func (m Model) renderDashboard() string {
 		pinLine = "\n" + m.theme.FindingTimestamp.Render(pin+"  "+p)
 	}
 
-	telemetryContent := tabBar + "\n\n" + statText + pinLine
-	b.WriteString(m.theme.CardBox.Width(cardWidth).Render(telemetryContent) + "\n\n")
+	instrument := m.renderInstrumentLine(cardWidth - 4)
+	telemetryContent := instrument + "\n" + tabBar + "\n\n" + statText + pinLine
+	telemetryCard := m.theme.CardBox.Width(cardWidth)
+	// Border cycle: while scanning, the telemetry card border breathes through
+	// the Aurora ramp (slow, one stop per ~0.5s) — the deck feels alive without
+	// stealing attention from findings.
+	if !m.scanFinished && !m.noAnim && !m.theme.NoColor && !m.theme.ASCII {
+		rampPos := (float64(m.animFrame%40) / 40.0)
+		c := theme.BlendColor(theme.ColorVoidHex, theme.AuroraRamp[1], rampPos)
+		telemetryCard = telemetryCard.BorderForeground(c)
+	}
+	b.WriteString(telemetryCard.Width(cardWidth).Render(telemetryContent) + "\n\n")
 
 	// 3. Center Section: Adaptive Flight Deck vs Compact Stacked
 	if cardWidth >= theme.TierStandard { // >= 120 cols: Flight Deck 3-pane layout
@@ -207,7 +227,13 @@ func (m Model) renderDashboard() string {
 		}
 
 		feedInner, _ := m.renderFeedInner(feedWidth, maxRows, true)
-		feedBox := m.theme.FlightDeckRightPane.Width(feedWidth).Render(feedInner)
+		// The pane holding the operator's attention carries the luminous border:
+		// a selected finding focuses the feed; otherwise the live module matrix.
+		feedStyle := m.theme.FlightDeckRightPane
+		if m.SelectedFinding() != nil {
+			feedStyle = m.theme.FlightDeckRightPaneActive
+		}
+		feedBox := feedStyle.Width(feedWidth).Render(feedInner)
 
 		feedHeight := lipgloss.Height(feedBox)
 		matrixBox := m.renderModuleMatrixPane(matrixWidth, feedHeight)
@@ -269,11 +295,11 @@ func (m Model) renderDashboard() string {
 		m.theme.KeyCap.Render("[s]"),
 		sortLabel,
 		m.theme.KeyCap.Render("[p/y/c]"),
-		m.theme.KeyCap.Render("[?]"),
+		m.theme.KeyCap.Render("[? ]"),
 		m.theme.KeyCap.Render("[q]"),
 	)
 	if m.isFiltering {
-		footerText = fmt.Sprintf("Search Filter: %s█  (Press [Enter] to apply, [Esc] to cancel)", m.filterQuery)
+		footerText = m.renderFilterEditor() + "  (Press [Enter] to apply, [Esc] to cancel)"
 	} else if m.filterQuery != "" {
 		footerText = fmt.Sprintf("Filter: %s (%s Clear)   %s Nav   %s Dossier   %s Yank Cmd",
 			m.formatFilterSummary(),
@@ -318,12 +344,12 @@ func (m Model) tabLabels() []string {
 		if f.Module != "filesystem" && f.Module != "" {
 			live++
 		}
-		switch f.Severity {
-		case report.SeverityAlert, report.SeverityCritical:
+		switch report.CanonicalSeverity(f.Severity) {
+		case report.SeverityAlert:
 			alerts++
-		case report.SeverityWarning, report.SeverityHigh, report.SeverityMedium:
+		case report.SeverityWarning:
 			warns++
-		case report.SeverityNotice, report.SeverityLow, report.SeverityInfo:
+		case report.SeverityNotice:
 			notes++
 		}
 	}
@@ -354,20 +380,22 @@ const (
 // feed for the current terminal size and layout tier. The row window mirrors
 // renderFeedInner: start follows the selection so the selected row is visible.
 type dashFeedGeom struct {
-	firstRowY  int // absolute terminal line of the first visible finding row
-	rowStride  int // terminal lines per row (row + blank separator)
-	start      int // window start index into the current finding list
-	visible    int // visible row count (window + list bounded)
-	feedMaxX   int // rightmost clickable column, -1 = full width
-	inspectorY int // first terminal line of the inspector dock, -1 when absent
+	firstRowY  int   // absolute terminal line of the first visible finding row
+	rowStride  int   // terminal lines per row (row + blank separator)
+	start      int   // window start index into the current finding list
+	visible    int   // visible row count (window + list bounded)
+	feedMaxX   int   // rightmost clickable column, -1 = full width
+	inspectorY int   // first terminal line of the inspector dock, -1 when absent
+	rowY       []int // absolute Y of each visible row (accounts for expanded rows)
+	rowEndY    []int // exclusive end Y of each visible row (rowY + span)
 }
 
 func (m Model) dashFeedGeom() dashFeedGeom {
 	list := m.currentList()
 
-	// Telemetry card content: tab bar + blank + stats line, plus the
-	// peak-finding pin line while a scan is running.
-	contentH := 3
+	// Telemetry card content: instrument line + tab bar + blank + stats
+	// line, plus the peak-finding pin line while a scan is running.
+	contentH := 4
 	if m.worstFinding != nil {
 		contentH++
 	}
@@ -391,9 +419,31 @@ func (m Model) dashFeedGeom() dashFeedGeom {
 		}
 		g.firstRowY = topAfterTelemetry + feedPaneInsetY + feedHeaderLines
 		g.start, g.visible = feedWindow(m.selectedIndex, maxVisible, len(list))
+
+		// Row positions account for expanded rows' extra wrapped lines so the
+		// mouse map stays in lockstep with the rendered feed.
+		feedWidth := cardWidth - 36 - 2
+		if feedWidth < 70 {
+			feedWidth = 70
+		}
+		g.rowY = make([]int, 0, maxVisible)
+		g.rowEndY = make([]int, 0, maxVisible)
+		y := g.firstRowY
+		for i := 0; i < g.visible; i++ {
+			g.rowY = append(g.rowY, y)
+			span := feedRowStride
+			idx := g.start + i
+			if idx < len(list) {
+				span += m.expandedRowExtraLines(list[idx], feedWidth, true)
+			}
+			g.rowEndY = append(g.rowEndY, y+span)
+			y += span
+		}
+
 		// Inspector dock: below the feed box (2 border + 2 vertical padding +
-		// header + one stride per visible row) plus the blank band.
-		g.inspectorY = topAfterTelemetry + 4 + feedHeaderLines + feedRowStride*g.visible + blankBandHeight
+		// header + one stride per visible row) plus the blank band, shifted by
+		// whatever extra lines expanded rows added.
+		g.inspectorY = topAfterTelemetry + 4 + feedHeaderLines + (y - g.firstRowY) + blankBandHeight
 		return g
 	}
 
@@ -457,30 +507,40 @@ func (m Model) tabHitX(x int) int {
 	return -1
 }
 
-// runningSweepBar renders a 4-cell indeterminate activity indicator from
-// fractional vertical sub-blocks: a bright comet sweeping over a dim track,
-// advancing at 60 FPS. With animations disabled it degrades to a static
-// low-shade track.
-func runningSweepBar(frame int, noAnim bool) string {
-	if noAnim {
-		return string([]rune{theme.SubBlocks[1], theme.SubBlocks[1], theme.SubBlocks[1], theme.SubBlocks[1]})
+// moduleMeter renders a fixed-width Aurora mini-meter for a triage module:
+// a sweeping comet while running, a full bar when finished, an empty dim
+// track while pending. Degrades to bracket ticks under --no-anim / ASCII /
+// NO_COLOR. This turns the pipeline pane into an instrument cluster — every
+// module's state is readable at a glance without reading a single word.
+func (m Model) moduleMeter(width int, mod *ModuleStatus) string {
+	var frac float64
+	running := false
+	switch {
+	case mod != nil && mod.Finished:
+		frac = 1.0
+	case mod != nil && mod.Running:
+		running = true
+		frac = m.segmentFill(1)
 	}
-	pos := frame % 8
-	bar := make([]rune, 4)
-	for i := 0; i < 4; i++ {
-		d := (pos - i*2 + 8) % 8
-		switch {
-		case d == 0:
-			bar[i] = theme.SubBlocks[8]
-		case d == 1:
-			bar[i] = theme.SubBlocks[6]
-		case d == 2:
-			bar[i] = theme.SubBlocks[3]
-		default:
-			bar[i] = theme.SubBlocks[1]
+	if m.theme.ASCII || m.theme.NoColor {
+		filled := int(frac * float64(width))
+		if filled > width {
+			filled = width
 		}
+		var b strings.Builder
+		for i := 0; i < width; i++ {
+			switch {
+			case i < filled:
+				b.WriteByte('=')
+			case running && i == filled:
+				b.WriteByte('>')
+			default:
+				b.WriteByte('.')
+			}
+		}
+		return b.String()
 	}
-	return string(bar)
+	return m.theme.RenderGradientBar(width, frac, m.theme.ModuleRowPending, theme.AuroraRamp...)
 }
 
 // renderModuleMatrixPane renders the execution pipeline matrix for the left pane of the Flight Deck.
@@ -502,26 +562,22 @@ func (m Model) renderModuleMatrixPane(width, height int) string {
 		if innerWidth < 20 {
 			innerWidth = 20
 		}
-		nameColWidth := innerWidth - 13
+		// Row budget: icon(1) + space + name + space + meter(6) + space + hits(4)
+		nameColWidth := innerWidth - 14
 		if nameColWidth < 8 {
 			nameColWidth = 8
 		}
+		const meterWidth = 6
 
 		for _, name := range m.moduleOrder {
 			mod := m.activeModules[name]
-			var icon, hitsStr, durStr string
+			var icon, hitsStr string
 			var rowStyle lipgloss.Style
 
 			if mod.Running {
 				icon = m.spinner.View()
 				rowStyle = m.theme.ModuleRowRunning
 				hitsStr = fmt.Sprintf("%2dh", mod.Findings)
-				// Live Command Deck readout: sweep bar + ticking elapsed.
-				elapsed := ""
-				if !mod.StartedAt.IsZero() && !m.noAnim {
-					elapsed = " " + m.formatDuration(time.Since(mod.StartedAt))
-				}
-				durStr = runningSweepBar(m.animFrame, m.noAnim) + elapsed
 			} else if mod.Finished {
 				if mod.Status == "NOT IMPLEMENTED" {
 					icon = m.theme.IconSkip()
@@ -534,20 +590,10 @@ func (m Model) renderModuleMatrixPane(width, height int) string {
 					rowStyle = m.theme.ModuleRowDone
 				}
 				hitsStr = fmt.Sprintf("%2dh", mod.Findings)
-				if mod.Duration > 0 {
-					if mod.Duration < time.Second {
-						durStr = fmt.Sprintf("%3dms", mod.Duration.Milliseconds())
-					} else {
-						durStr = fmt.Sprintf("%4.1fs", mod.Duration.Seconds())
-					}
-				} else {
-					durStr = "  ok"
-				}
 			} else {
 				icon = theme.GlyphUnselected
 				rowStyle = m.theme.ModuleRowPending
 				hitsStr = " -- "
-				durStr = "wait"
 			}
 
 			truncName := runewidth.Truncate(name, nameColWidth, "…")
@@ -559,15 +605,20 @@ func (m Model) renderModuleMatrixPane(width, height int) string {
 			line := fmt.Sprintf("%s %s %s %s",
 				icon,
 				rowStyle.Render(truncName),
+				m.moduleMeter(meterWidth, mod),
 				m.theme.PillNeutral.Render(hitsStr),
-				m.theme.FindingTimestamp.Render(durStr),
 			)
 			b.WriteString(line + "\n")
 		}
 	}
 
 	content := b.String()
-	box := m.theme.FlightDeckLeftPane.Width(width)
+	box := m.theme.FlightDeckLeftPane
+	if m.SelectedFinding() == nil {
+		// No selection yet: the live module matrix is the attention point.
+		box = m.theme.FlightDeckLeftPaneActive
+	}
+	box = box.Width(width)
 	if height > 0 {
 		box = box.Height(height)
 	}
@@ -579,12 +630,20 @@ func (m Model) renderInspectorDock(sel *report.Finding, width int) string {
 	var b strings.Builder
 
 	if sel == nil {
-		cleanMsg := fmt.Sprintf("%s SYSTEM BASELINE SECURE — No malicious implants or anomalies detected. Monitoring host integrity...", theme.GlyphClean)
+		// The dock must never claim a verdict the scan has not reached yet:
+		// before every module has finished, the honest state is "in progress".
+		msg := fmt.Sprintf("%s SYSTEM BASELINE SECURE — No malicious implants or anomalies detected. Monitoring host integrity...", theme.GlyphClean)
+		msgStyle := m.theme.StatValueSafe
+		if !m.allModulesFinished() {
+			msg = fmt.Sprintf("%s AWAITING TELEMETRY — triage modules are sweeping; the baseline is assessed when the scan completes.", theme.GlyphKernel)
+			msgStyle = m.theme.SubSectionHeader
+		}
 		if m.filterQuery != "" {
-			cleanMsg = fmt.Sprintf("◈ Filter active: %s — No finding selected in filtered feed.", m.filterQuery)
+			msg = fmt.Sprintf("◈ Filter active: %s — No finding selected in filtered feed.", m.filterQuery)
+			msgStyle = m.theme.SubSectionHeader
 		}
 		b.WriteString(m.theme.InspectorTitle.Render(fmt.Sprintf("%s FORENSIC INSPECTOR DOCK", theme.GlyphBrand)) + "\n")
-		b.WriteString(m.theme.StatValueSafe.Render(cleanMsg))
+		b.WriteString(msgStyle.Render(msg))
 		return m.theme.InspectorBox.Width(width).Render(b.String())
 	}
 
@@ -593,12 +652,12 @@ func (m Model) renderInspectorDock(sel *report.Finding, width int) string {
 	// Line 1: Header with Glyph, Severity Badge, Title, Score Meter, and Rule Name
 	score := findingScore(*sel)
 	if score <= 0 {
-		switch sel.Severity {
-		case report.SeverityAlert, report.SeverityCritical:
+		switch report.CanonicalSeverity(sel.Severity) {
+		case report.SeverityAlert:
 			score = 90
-		case report.SeverityWarning, report.SeverityHigh:
+		case report.SeverityWarning:
 			score = 70
-		case report.SeverityNotice, report.SeverityMedium:
+		case report.SeverityNotice:
 			score = 35
 		default:
 			score = 10
@@ -674,7 +733,7 @@ func (m Model) renderBrandHeader(width int, statusText string) string {
 	if m.theme.ASCII {
 		brandPrefix = "* "
 	}
-	gradientLogo := m.theme.RenderGradientText(brandPrefix+"A E T H E R", "#0284C7", "#38BDF8", "#F8FAFC")
+	gradientLogo := m.theme.RenderGradientText(brandPrefix+"A E T H E R", theme.AuroraRamp[0], theme.AuroraRamp[1], theme.AuroraRamp[2])
 	title := gradientLogo + "  " + m.theme.BrandTagline.Render(":: DEFENSIVE LINUX THREAT HUNTING ENGINE")
 
 	// Dynamic radar telemetry indicator during active scanning
@@ -829,9 +888,46 @@ func (m Model) renderSparkline(samples []float64) string {
 	return b.String()
 }
 
+// brailleBase is the Unicode braille pattern blank (U+2800); dot bits set the
+// raised dots per the standard 2x4 cell layout.
+const brailleBase = 0x2800
+
+// brailleDots maps cell-local (col,row) -> bit index:
+// row0: 0x01 0x10, row1: 0x02 0x20, row2: 0x04 0x40, row3: 0x08 0x80.
+var brailleDots = [8]uint16{0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80}
+
+// donutGeometry: braille ring rendered on a 10x4 cell canvas (20x16 dot grid).
+// Terminal cells are ~1:2, braille dots within a cell are ~2:4 wide:tall, so
+// dots are display-square and pure circular math in dot-space renders round.
+const (
+	donutCellsX = 10
+	donutCellsY = 4
+	donutROuter = 7.4
+	donutRInner = 4.2
+)
+
+// donutMinSpan guarantees any nonzero severity bucket keeps a visible sliver
+// of the ring (parity with the old floor-of-one-segment behavior).
+const donutMinSpan = 0.03
+
+// brailleRune assembles a braille character from 8 raised-dot booleans.
+func brailleRune(dots [8]bool) rune {
+	var v uint16
+	for i, on := range dots {
+		if on {
+			v |= brailleDots[i]
+		}
+	}
+	return rune(brailleBase + int(v))
+}
+
+// renderDonutChart draws the severity distribution as a braille-resolution
+// ring segmented clockwise from 12 o'clock (alerts -> warnings -> notices ->
+// safe), with the sentinel glyph in the hole. Degenerates to a labeled text
+// summary under NoColor / ASCII — never a bare placeholder token.
 func (m Model) renderDonutChart(alerts, warnings, notices, safe int) string {
-	if m.theme.NoColor {
-		return "[DONUT]\n" + fmt.Sprintf("A:%d W:%d S:%d", alerts, warnings, safe)
+	if m.theme.NoColor || m.theme.ASCII {
+		return fmt.Sprintf("[RISK  ALERT:%d  WARN:%d  NOTICE:%d  OK:%d]", alerts, warnings, notices, safe)
 	}
 
 	total := alerts + warnings + notices + safe
@@ -840,48 +936,93 @@ func (m Model) renderDonutChart(alerts, warnings, notices, safe int) string {
 		safe = 1
 	}
 
-	// 8 perimeter segments in clockwise order:
-	// 0: Top (▀), 1: Top-Right (▜), 2: Right (▐), 3: Bottom-Right (▟),
-	// 4: Bottom (▄), 5: Bottom-Left (▙), 6: Left (▌), 7: Top-Left (▛)
-	numAlerts := int(float64(alerts) / float64(total) * 8.0)
-	if alerts > 0 && numAlerts == 0 {
-		numAlerts = 1
-	}
-	numWarns := int(float64(warnings) / float64(total) * 8.0)
-	if warnings > 0 && numWarns == 0 {
-		numWarns = 1
-	}
-	numNotices := int(float64(notices) / float64(total) * 8.0)
-	if notices > 0 && numNotices == 0 {
-		numNotices = 1
-	}
-
-	// Clamp total non-safe segments to at most 8
-	if numAlerts+numWarns+numNotices > 8 {
-		overflow := (numAlerts + numWarns + numNotices) - 8
-		if numNotices >= overflow {
-			numNotices -= overflow
-		} else {
-			overflow -= numNotices
-			numNotices = 0
-			if numWarns >= overflow {
-				numWarns -= overflow
-			} else {
-				numWarns = 0
-			}
+	// Normalized spans with a minimum visible sliver for nonzero buckets;
+	// excess width is taken from the largest span to keep the ring closed.
+	spans := []float64{0, 0, 0, 0}
+	weights := []int{alerts, warnings, notices, safe}
+	largest := 3
+	for i, w := range weights {
+		spans[i] = float64(w) / float64(total)
+		if spans[i] > spans[largest] {
+			largest = i
 		}
 	}
+	excess := 0.0
+	for i := range spans {
+		if weights[i] > 0 && spans[i] < donutMinSpan {
+			excess += donutMinSpan - spans[i]
+			spans[i] = donutMinSpan
+		}
+	}
+	if excess > 0 && spans[largest] > excess && largest != -1 {
+		spans[largest] -= excess
+	}
 
-	styles := make([]lipgloss.Style, 8)
-	for i := 0; i < 8; i++ {
-		if i < numAlerts {
-			styles[i] = m.theme.StatValueAlert
-		} else if i < numAlerts+numWarns {
-			styles[i] = m.theme.StatValueWarn
-		} else if i < numAlerts+numWarns+numNotices {
-			styles[i] = m.theme.StatValueNotice
-		} else {
-			styles[i] = m.theme.StatValueSafe
+	sevStyles := []lipgloss.Style{
+		m.theme.StatValueAlert,
+		m.theme.StatValueWarn,
+		m.theme.StatValueNotice,
+		m.theme.StatValueSafe,
+	}
+
+	// severity fraction boundaries (cumulative, 0 = 12 o'clock, clockwise)
+	bounds := make([]float64, 4)
+	acc := 0.0
+	for i := range spans {
+		acc += spans[i]
+		bounds[i] = acc
+	}
+	sevAt := func(frac float64) int {
+		for i := 0; i < 3; i++ {
+			if frac < bounds[i] {
+				return i
+			}
+		}
+		return 3
+	}
+
+	cx := float64(donutCellsX)     // dot-space center X (20/2)
+	cy := float64(donutCellsY * 2) // dot-space center Y (16/2)
+
+	type cellInfo struct {
+		sev int
+		on  [8]bool
+	}
+	grid := make([][]cellInfo, donutCellsY)
+	for cy2 := range grid {
+		grid[cy2] = make([]cellInfo, donutCellsX)
+	}
+
+	for row := 0; row < donutCellsY; row++ {
+		for col := 0; col < donutCellsX; col++ {
+			var counts [4]int
+			for dot := 0; dot < 8; dot++ {
+				dx := float64(col*2 + dot%2 + 1) // dot center in dot-space
+				dy := float64(row*4 + dot/2 + 1)
+				relX := dx - cx
+				relY := dy - cy
+				r := relX*relX + relY*relY
+				if r > donutROuter*donutROuter || r < donutRInner*donutRInner {
+					continue
+				}
+				// angle from 12 o'clock, clockwise: atan2(x, -y)
+				frac := (math.Atan2(relX, -relY)/(2*math.Pi) + 1) / 2
+				frac -= math.Floor(frac)
+				sev := sevAt(frac)
+				grid[row][col].on[dot] = true
+				grid[row][col].sev = sev
+				counts[sev]++
+			}
+			// dominant severity wins mixed cells
+			if grid[row][col].on != [8]bool{} {
+				best, bestN := 3, 0
+				for sev, n := range counts {
+					if n > bestN {
+						best, bestN = sev, n
+					}
+				}
+				grid[row][col].sev = best
+			}
 		}
 	}
 
@@ -897,12 +1038,26 @@ func (m Model) renderDonutChart(alerts, warnings, notices, safe int) string {
 		centerChar = "*"
 		centerStyle = m.theme.StatValueNotice
 	}
+	centerCol, centerRow := donutCellsX/2, donutCellsY/2
 
-	r1 := fmt.Sprintf("%s%s%s", styles[7].Render("▛"), styles[0].Render("▀"), styles[1].Render("▜"))
-	r2 := fmt.Sprintf("%s%s%s", styles[6].Render("▌"), centerStyle.Render(centerChar), styles[2].Render("▐"))
-	r3 := fmt.Sprintf("%s%s%s", styles[5].Render("▙"), styles[4].Render("▄"), styles[3].Render("▟"))
-
-	return fmt.Sprintf("%s\n%s\n%s", r1, r2, r3)
+	var rows []string
+	for row := 0; row < donutCellsY; row++ {
+		var b strings.Builder
+		for col := 0; col < donutCellsX; col++ {
+			if row == centerRow && col == centerCol {
+				b.WriteString(centerStyle.Render(centerChar))
+				continue
+			}
+			cell := grid[row][col]
+			if cell.on == [8]bool{} {
+				b.WriteString(" ")
+				continue
+			}
+			b.WriteString(sevStyles[cell.sev].Render(string(brailleRune(cell.on))))
+		}
+		rows = append(rows, b.String())
+	}
+	return strings.Join(rows, "\n")
 }
 
 func (m Model) renderExecutiveSummaryMatrix(width int, alerts, warnings, notices, infos int, filesScanned int64) string {
@@ -923,7 +1078,7 @@ func (m Model) renderExecutiveSummaryMatrix(width int, alerts, warnings, notices
 		Background(theme.ColorSurface).
 		Padding(0, 1).
 		Align(lipgloss.Center).
-		Render(fmt.Sprintf("%s\n%s", m.theme.KeyHint.Render("DONUT"), donut))
+		Render(fmt.Sprintf("%s\n%s", m.theme.KeyHint.Render("DISTRIBUTION"), donut))
 
 	colWidth := (width - 18) / 3
 	if colWidth < 18 {
@@ -1032,7 +1187,15 @@ const splitPaneMinWidth = 110
 const (
 	feedTableFixedOverhead = 40
 	compactMinInnerWidth   = feedTableFixedOverhead + 12 + 10 // 62
-	normalMinInnerWidth    = feedTableFixedOverhead + 18 + 14 // 72
+
+	// feedFlashFrames is the decay length of the stagger reveal wash, in
+	// 60 FPS frames (~170ms) — DESIGN.md list stagger, capped so a large
+	// batch still reads as one wave rather than a slow cascade.
+	feedFlashFrames = 10
+	// feedStaggerMaxRows caps how many rows of a batch get offset births;
+	// rows beyond the cap share the last offset so the wave stays fast.
+	feedStaggerMaxRows  = 12
+	normalMinInnerWidth = feedTableFixedOverhead + 18 + 14 // 72
 )
 
 func (m Model) renderFindingsFeed(width int) string {
@@ -1090,6 +1253,160 @@ func (m Model) renderFindingsFeed(width int) string {
 	return lipgloss.JoinHorizontal(lipgloss.Top, feedBox, previewBox)
 }
 
+// renderInstrumentLine renders the Command Deck instrument line: scan phase,
+// converging threat score, and the severity heat strip — the operator reads
+// "how bad, how fast" without opening a single dossier.
+func (m Model) renderInstrumentLine(width int) string {
+	phase := m.scanPhaseLabel()
+	phaseStyle := m.theme.SubSectionHeader
+	switch phase {
+	case "VERDICT":
+		phaseStyle = m.theme.StatValueAlert
+	case "CORRELATING":
+		phaseStyle = m.theme.StatValueWarn
+	}
+
+	score := m.threatScore()
+	meter := m.theme.RenderThreatScoreMeter(score, 8)
+	scoreStyle := m.theme.StatValueNotice
+	if score >= 85 {
+		scoreStyle = m.theme.StatValueAlert
+	} else if score >= 50 {
+		scoreStyle = m.theme.StatValueWarn
+	}
+
+	phasePart := phaseStyle.Render("PHASE " + phase)
+	scorePart := fmt.Sprintf("SCORE %s %d", meter, score)
+
+	heatWidth := width - lipgloss.Width(phasePart) - lipgloss.Width(scorePart) - 16
+	var heatPart string
+	if heatWidth >= 12 {
+		heatPart = "HEAT " + m.renderHeatStrip(min(24, heatWidth))
+	}
+
+	line := fmt.Sprintf("%s  %s  %s", phasePart, scoreStyle.Render(scorePart), heatPart)
+	return runewidth.Truncate(line, width, "…")
+}
+
+// renderHeatStrip renders per-second finding density as severity-colored
+// cells (rose=alert, amber=warning, sky=notice, dim=quiet). Degrades to a
+// textual count under NoColor/ASCII.
+func (m Model) renderHeatStrip(cells int) string {
+	if m.theme.NoColor || m.theme.ASCII {
+		alerts, warns := 0, 0
+		for _, b := range m.heatBuckets {
+			alerts += b.alerts
+			warns += b.warnings
+		}
+		return fmt.Sprintf("[A:%d W:%d]", alerts, warns)
+	}
+	buckets := m.heatBuckets
+	if len(buckets) > cells {
+		buckets = buckets[len(buckets)-cells:]
+	}
+	var b strings.Builder
+	for i := 0; i < cells; i++ {
+		var bucket heatBucket
+		if i < cells-len(buckets) {
+			b.WriteString(m.theme.Divider.Render("·"))
+			continue
+		}
+		bucket = buckets[i-(cells-len(buckets))]
+		switch {
+		case bucket.alerts > 0:
+			b.WriteString(m.theme.StatValueAlert.Render("▪"))
+		case bucket.warnings > 0:
+			b.WriteString(m.theme.StatValueWarn.Render("▪"))
+		case bucket.notices > 0:
+			b.WriteString(m.theme.StatValueNotice.Render("▪"))
+		default:
+			b.WriteString(m.theme.Divider.Render("·"))
+		}
+	}
+	return b.String()
+}
+
+// allModulesFinished reports whether every registered triage module has
+// completed. Before that, no surface may claim a final verdict.
+func (m Model) allModulesFinished() bool {
+	if len(m.moduleOrder) == 0 {
+		return false
+	}
+	for _, name := range m.moduleOrder {
+		if mod, ok := m.activeModules[name]; !ok || !mod.Finished {
+			return false
+		}
+	}
+	return true
+}
+
+// renderCoverageChips renders the DESIGN.md §5 empty-state coverage chips: one
+// pill per triage module with its live state (done clean / sweeping / pending /
+// failed / skipped). Returns "" before any module telemetry has arrived.
+func (m Model) renderCoverageChips() string {
+	if len(m.moduleOrder) == 0 {
+		return ""
+	}
+	var chips []string
+	for _, name := range m.moduleOrder {
+		mod, ok := m.activeModules[name]
+		if !ok {
+			continue
+		}
+		switch {
+		case mod.Status == "NOT IMPLEMENTED":
+			chips = append(chips, m.theme.PillInfo.Render(m.theme.IconSkip()+" "+name))
+		case mod.Err != nil || mod.Status == "FAILED":
+			chips = append(chips, m.theme.PillAlert.Render(m.theme.IconCross()+" "+name))
+		case mod.Finished:
+			chips = append(chips, m.theme.PillNotice.Render(m.theme.IconCheck()+" "+name))
+		case mod.Running:
+			chips = append(chips, m.theme.PillNeutral.Render(m.spinner.View()+" "+name))
+		default:
+			chips = append(chips, m.theme.PillNeutral.Render("○ "+name))
+		}
+	}
+	if len(chips) == 0 {
+		return ""
+	}
+	return "  " + strings.Join(chips, " ")
+}
+
+// expandedRowExtraLines returns how many terminal lines an expanded feed row
+// adds beyond the standard stride (0 when not expanded). Mirrors the wrap
+// logic in renderFeedInner — compact-pane column floors when compact — so the
+// mouse geometry stays in lockstep with the rendered feed.
+func (m Model) expandedRowExtraLines(f report.Finding, feedWidth int, compact bool) int {
+	if m.expandedKey == "" || m.expandedKey != feedRowKey(f) {
+		return 0
+	}
+	innerWidth := feedWidth - 3 // pane border + vertical padding
+	if innerWidth < 64 {
+		innerWidth = 64
+	}
+	availForPathReason := innerWidth - feedTableFixedOverhead
+	if availForPathReason < 24 {
+		availForPathReason = 24
+	}
+	minPath, minReason := 18, 14
+	if compact {
+		minPath, minReason = 12, 10
+	}
+	pathWidth := availForPathReason * 42 / 100
+	if pathWidth < minPath {
+		pathWidth = minPath
+	}
+	reasonWidth := availForPathReason - pathWidth
+	if reasonWidth < minReason {
+		reasonWidth = minReason
+	}
+	lines := plain.WrapWords(f.Reason, reasonWidth)
+	if len(lines) > 4 {
+		return 4
+	}
+	return len(lines)
+}
+
 // renderFeedInner renders the findings feed content (section header, table
 // header, and the visible row window) and reports its rendered line count.
 // In compact mode (split-pane layout) the path and reason column floors
@@ -1117,6 +1434,11 @@ func (m Model) renderFeedInner(width, maxVisible int, compact bool) (string, int
 			b.WriteString(m.theme.StatValueSafe.Render(fmt.Sprintf("  No findings match filter %q. Press [Esc] to clear the query.", m.filterQuery)) + "\n")
 		} else {
 			b.WriteString(m.theme.StatValueSafe.Render("  ✓ No security indicators or anomalies detected. All inspected files verified clean.") + "\n")
+			// Coverage chips (DESIGN.md §5): what has been checked so far, with
+			// honest per-module state — empty does not mean "unchecked".
+			if chips := m.renderCoverageChips(); chips != "" {
+				b.WriteString(chips + "\n")
+			}
 		}
 		return b.String(), strings.Count(b.String(), "\n")
 	}
@@ -1183,11 +1505,13 @@ func (m Model) renderFeedInner(width, maxVisible int, compact bool) (string, int
 		badge := m.theme.SeverityBadge(f.Severity)
 		ts := f.Timestamp.Format("15:04:05")
 		prefix := "  "
+		rowPulse := false
 		if i == m.selectedIndex {
 			// 200ms bright pulse on the active rail right after a selection
 			// move (DESIGN.md motion-fast); settles back to the lit rail.
+			rowPulse = !m.noAnim && !m.lastSelectMove.IsZero() && time.Since(m.lastSelectMove) < 200*time.Millisecond
 			railStyle := m.theme.ActiveRail
-			if !m.noAnim && !m.lastSelectMove.IsZero() && time.Since(m.lastSelectMove) < 200*time.Millisecond {
+			if rowPulse {
 				railStyle = lipgloss.NewStyle().Foreground(theme.ColorTextPrim).Bold(true)
 			}
 			if m.theme.ASCII {
@@ -1196,7 +1520,6 @@ func (m Model) renderFeedInner(width, maxVisible int, compact bool) (string, int
 				prefix = railStyle.Render(theme.GlyphActiveRail + " ")
 			}
 		}
-
 		pathStr := formatPathCol(f.Path, pathWidth)
 		reasonStr := runewidth.Truncate(f.Reason, reasonWidth, "…")
 		reasonPad := reasonWidth - runewidth.StringWidth(reasonStr)
@@ -1217,12 +1540,41 @@ func (m Model) renderFeedInner(width, maxVisible int, compact bool) (string, int
 		)
 
 		// One blank line between finding rows: each finding reads as its own
-		// record instead of a compressed table wall.
+		// record instead of a compressed table wall. The 200ms selection pulse
+		// spotlights the whole row (bold) before settling to the lit rail.
 		if i == m.selectedIndex {
-			b.WriteString(m.theme.FindingRowSelected.Render(line) + "\n\n")
+			rowStyle := m.theme.FindingRowSelected
+			if rowPulse && !m.theme.NoColor && !m.theme.ASCII {
+				rowStyle = rowStyle.Copy().Bold(true)
+			}
+			b.WriteString(rowStyle.Render(line) + "\n")
 		} else {
-			b.WriteString(m.theme.FindingRowNormal.Render(line) + "\n\n")
+			rowStyle := m.theme.FindingRowNormal
+			// Stagger flash (DESIGN.md list stagger): rows born from a batch
+			// arrival carry a decaying highlight wash — row i lights up i
+			// frames after row i-1, producing a fast top-to-bottom wave. Purely
+			// a background overlay, so geometry and mouse hit-testing are
+			// unchanged; frozen under --no-anim/ASCII/NO_COLOR.
+			if birth, ok := m.rowBirth[feedRowKey(f)]; ok && !m.noAnim && !m.theme.NoColor && !m.theme.ASCII {
+				if age := m.animFrame - birth; age >= 0 && age < feedFlashFrames {
+					t := float64(age) / float64(feedFlashFrames)
+					rowStyle = rowStyle.Copy().Background(lipgloss.Color(theme.BlendColor(string(theme.ColorOverlay), string(theme.ColorSurface), t)))
+				}
+			}
+			b.WriteString(rowStyle.Render(line) + "\n")
 		}
+
+		// Expanded detail: [x] toggles a wrapped reason preview inline.
+		if m.expandedKey != "" && m.expandedKey == feedRowKey(f) && f.Reason != "" {
+			wrapped := plain.WrapWords(f.Reason, reasonWidth)
+			if len(wrapped) > 4 {
+				wrapped = wrapped[:4]
+			}
+			for _, wl := range wrapped {
+				b.WriteString("      " + m.theme.FindingReason.Render(runewidth.Truncate(wl, reasonWidth, "")) + "\n")
+			}
+		}
+		b.WriteString("\n")
 	}
 
 	return b.String(), strings.Count(b.String(), "\n")
@@ -1479,6 +1831,24 @@ func (m Model) renderDetailModal() string {
 		modal = modal.BorderForeground(theme.ColorBorderLit)
 	}
 	box := modal.Render(b.String())
+
+	// Landing slide: the dossier eases in from the right over 300ms
+	// (motion-base), pairing the existing 160ms border ramp with a
+	// positional transition so the modal "arrives" instead of snapping.
+	if !m.noAnim && time.Since(m.detailOpenedAt) < 300*time.Millisecond {
+		progress := float64(time.Since(m.detailOpenedAt)) / float64(300*time.Millisecond)
+		if progress < 0 {
+			progress = 0
+		}
+		if progress > 1 {
+			progress = 1
+		}
+		pad := int(float64(3) * (1 - progress)) // 3 -> 0 columns
+		if pad > 0 {
+			box = lipgloss.NewStyle().MarginLeft(pad).Render(box)
+		}
+	}
+
 	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, box)
 }
 
@@ -1503,7 +1873,7 @@ func (m Model) renderQuitConfirm() string {
 		m.theme.KeyHint.Render("[Esc]") + m.theme.FindingReason.Render(" Continue"))
 
 	box := m.theme.CommandPalette.Width(w).Render(b.String())
-	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, box)
+	return box
 }
 
 func (m Model) renderCommandPalette() string {
@@ -1518,19 +1888,31 @@ func (m Model) renderCommandPalette() string {
 	var b strings.Builder
 	b.WriteString(m.theme.ModalHeader.Render("◈  AETHER FORENSIC COMMAND CENTER") + "\n\n")
 
-	// Search Input Box
-	searchPrompt := fmt.Sprintf("  ◈ Filter Actions: %s█", m.paletteQuery)
-	b.WriteString(m.theme.SubSectionHeader.Render(searchPrompt) + "\n\n")
+	// Search Input Box — real textinput: blinking cursor, paste, word editing
+	b.WriteString(m.theme.SubSectionHeader.Render("  ◈ Filter Actions: ") + m.paletteInput.View() + "\n\n")
 
 	actions := m.getFilteredPaletteActions()
 	if len(actions) == 0 {
 		b.WriteString(m.theme.FindingRowNormal.Render("  No matching actions found. Use backspace to widen search query.") + "\n")
 	} else {
-		maxItems := 10
-		if len(actions) < maxItems {
-			maxItems = len(actions)
+		// Scroll window: the selection is always inside the visible slice, so
+		// keyboard navigation past item 10 keeps the cursor on screen.
+		const maxItems = 10
+		start := m.paletteSelectedIndex - maxItems/2
+		if start < 0 {
+			start = 0
 		}
-		for i := 0; i < maxItems; i++ {
+		if start+maxItems > len(actions) {
+			start = len(actions) - maxItems
+		}
+		if start < 0 {
+			start = 0
+		}
+		end := start + maxItems
+		if end > len(actions) {
+			end = len(actions)
+		}
+		for i := start; i < end; i++ {
 			act := actions[i]
 			paddedKey := runewidth.FillRight(act.Key, 14)
 			line := fmt.Sprintf("  %s %s — %s", m.theme.KeyHint.Render(paddedKey), act.Title, act.Description)
@@ -1540,15 +1922,18 @@ func (m Model) renderCommandPalette() string {
 				b.WriteString("  " + line + "\n")
 			}
 		}
-		if len(actions) > maxItems {
-			b.WriteString(m.theme.FindingTimestamp.Render(fmt.Sprintf("  ... and %d more actions (use ↓ to scroll)", len(actions)-maxItems)) + "\n")
+		if start > 0 {
+			b.WriteString(m.theme.FindingTimestamp.Render(fmt.Sprintf("  ↑ %d more above", start)) + "\n")
+		}
+		if end < len(actions) {
+			b.WriteString(m.theme.FindingTimestamp.Render(fmt.Sprintf("  ↓ %d more below (use ↓ to scroll)", len(actions)-end)) + "\n")
 		}
 	}
 
 	b.WriteString("\n" + m.theme.KeyHint.Render("[Enter] Execute  [↑/↓] Navigate  [Type] Filter  [Esc/?] Dismiss"))
 
 	box := m.theme.CommandPalette.Width(w).Render(b.String())
-	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, box)
+	return box
 }
 
 // verdictShimmer renders the verdict headline as a breathing gradient: the
@@ -1559,28 +1944,31 @@ func (m Model) verdictShimmer(text, sevHex string) string {
 	if m.theme.NoColor {
 		return text
 	}
-	phase := 0.0
-	if !m.noAnim {
-		f := m.animFrame % 66
-		if f >= 33 {
-			f = 65 - f
+	// Specular sweep: a bright window travels across the headline (one pass
+	// per ~1.1s) on top of the breathing gradient — the "liquid" finish.
+	runes := []rune(text)
+	if !m.noAnim && len(runes) > 0 {
+		sweepLen := len(runes) / 3
+		if sweepLen < 3 {
+			sweepLen = 3
 		}
-		phase = float64(f) / 32.0
-	}
-	lerpHex := func(a, b string, t float64) string {
-		parse := func(h string) (int, int, int) {
-			h = strings.TrimPrefix(h, "#")
-			var r, g, bl uint8
-			fmt.Sscanf(h, "%02x%02x%02x", &r, &g, &bl)
-			return int(r), int(g), int(bl)
+		sweepPos := (m.animFrame * 2) % (len(runes) + sweepLen*2)
+		var b strings.Builder
+		ink := m.theme.FindingTimestamp
+		for i := 0; i < len(runes); i++ {
+			ch := runes[i]
+			switch dist := i - (sweepPos - sweepLen); {
+			case ch == ' ':
+				b.WriteRune(ch)
+			case dist >= 0 && dist < sweepLen/2:
+				b.WriteString("\x1b[1m\x1b[97m" + string(ch) + "\x1b[0m")
+			default:
+				b.WriteString(ink.Render(string(ch)))
+			}
 		}
-		ar, ag, ab := parse(a)
-		br, bg, bb := parse(b)
-		mix := func(x, y int) int { return int(float64(x)*(1-t) + float64(y)*t) }
-		return fmt.Sprintf("#%02x%02x%02x", mix(ar, br), mix(ag, bg), mix(ab, bb))
+		return b.String()
 	}
-	mid := lerpHex(sevHex, "#FFFFFF", phase*0.7)
-	return m.theme.RenderGradientText(text, sevHex, mid, "#FFFFFF")
+	return text
 }
 
 func (m Model) renderFinished() string {
@@ -1600,14 +1988,33 @@ func (m Model) renderFinished() string {
 	partial := false
 	var cov events.CoverageStats
 
+	// Eased display counters for the count-up; they never feed the verdict
+	// branch or any decision logic (truthfulness contract).
+	dispAlerts, dispWarnings, dispNotices, dispInfos := 0, 0, 0, 0
+	finalAlerts, finalWarnings, finalNotices, finalInfos := 0, 0, 0, 0
 	if m.finishEvent != nil {
 		verdict = m.finishEvent.Verdict
-		alerts = m.finishEvent.Alerts
-		warnings = m.finishEvent.Warnings
-		notices = m.finishEvent.Notices
-		infos = m.finishEvent.Infos
+		finalAlerts = m.finishEvent.Alerts
+		finalWarnings = m.finishEvent.Warnings
+		finalNotices = m.finishEvent.Notices
+		finalInfos = m.finishEvent.Infos
 		partial = m.finishEvent.Partial
 		cov = m.finishEvent.Coverage
+		// Verdict count-up (DESIGN.md motion-draw): displayed counters ease
+		// from zero to their final values over ~600ms via finishReveal
+		// (advanced in the 60 FPS tick); final-state values render
+		// immediately under --no-anim. The eased values drive ONLY the
+		// displayed numbers — the verdict branch below always reads the
+		// final counts so the banner never claims a state the scan did not
+		// reach (DESIGN.md truthfulness contract).
+		alerts, warnings, notices, infos = finalAlerts, finalWarnings, finalNotices, finalInfos
+		if !m.noAnim {
+			e := easeOutCubic(m.finishReveal)
+			dispAlerts = int(float64(finalAlerts) * e)
+			dispWarnings = int(float64(finalWarnings) * e)
+			dispNotices = int(float64(finalNotices) * e)
+			dispInfos = int(float64(finalInfos) * e)
+		}
 	}
 
 	coverageSuffix := ""
@@ -1634,23 +2041,27 @@ func (m Model) renderFinished() string {
 	case verdict == events.VerdictCompromised || alerts > 0:
 		riskGauge := m.renderRiskGauge(cardWidth, alerts, warnings)
 		verdictBanner = m.theme.VerdictCompromised.Width(cardWidth).Render(
-			fmt.Sprintf("%s %s\nActive threats or high-confidence compromise indicators detected (%d MALICIOUS ALERT(S)).\n%s", m.theme.IconAlert(), m.verdictShimmer("VERDICT: SYSTEM COMPROMISED", string(theme.ColorAlert))+coverageSuffix, alerts, riskGauge),
+			fmt.Sprintf("%s %s\nActive threats or high-confidence compromise indicators detected (%d MALICIOUS ALERT(S)).\n%s", m.theme.IconAlert(), m.verdictShimmer("VERDICT: SYSTEM COMPROMISED", string(theme.ColorAlert))+coverageSuffix, dispAlerts, riskGauge),
 		)
 	case verdict == events.VerdictSuspicious || warnings > 0 || notices > 0:
 		riskGauge := m.renderRiskGauge(cardWidth, alerts, warnings)
 		verdictBanner = m.theme.VerdictSuspicious.Width(cardWidth).Render(
-			fmt.Sprintf("%s %s\nSecurity anomalies or unverified persistence hooks detected (%d Warnings, %d Notices).\n%s", m.theme.IconWarn(), m.verdictShimmer("VERDICT: SUSPICIOUS ANOMALIES IDENTIFIED", string(theme.ColorWarning))+coverageSuffix, warnings, notices, riskGauge),
+			fmt.Sprintf("%s %s\nSecurity anomalies or unverified persistence hooks detected (%d Warnings, %d Notices).\n%s", m.theme.IconWarn(), m.verdictShimmer("VERDICT: SUSPICIOUS ANOMALIES IDENTIFIED", string(theme.ColorWarning))+coverageSuffix, dispWarnings, dispNotices, riskGauge),
+		)
+	case partial:
+		verdictBanner = m.theme.VerdictSuspicious.Width(cardWidth).Render(
+			fmt.Sprintf("%s LIMITED VISIBILITY%s\nNo threat indicators detected in the inspected scope. Review skipped targets and collection limits.", m.theme.IconWarn(), coverageSuffix),
 		)
 	default:
 		riskGauge := m.renderRiskGauge(cardWidth, 0, 0)
 		verdictBanner = m.theme.VerdictClean.Width(cardWidth).Render(
-			fmt.Sprintf("%s %s\nNo known indicators of compromise, backdoors, webshells, or anomalous artifacts identified.\n%s", m.theme.IconClean(), m.verdictShimmer("VERDICT: SYSTEM CLEAN & SECURE", report.PaletteSafeHex)+coverageSuffix, riskGauge),
+			fmt.Sprintf("%s %s\nNo known indicators of compromise, backdoors, webshells, or anomalous artifacts identified.\n%s", m.theme.IconClean(), m.verdictShimmer("VERDICT: NO THREAT INDICATORS DETECTED", report.PaletteSafeHex)+coverageSuffix, riskGauge),
 		)
 	}
 	b.WriteString(verdictBanner + "\n")
 
 	// 3. 3-Column Executive Summary Matrix Card
-	summaryMatrix := m.renderExecutiveSummaryMatrix(cardWidth, alerts, warnings, notices, infos, m.filesScanned)
+	summaryMatrix := m.renderExecutiveSummaryMatrix(cardWidth, dispAlerts, dispWarnings, dispNotices, dispInfos, m.filesScanned)
 	b.WriteString(summaryMatrix + "\n")
 
 	// 4. Detailed Telemetry & Coverage Card
@@ -1762,7 +2173,7 @@ func (m Model) renderFinished() string {
 		m.theme.KeyHint.Render("[q]"),
 	)
 	if m.isFiltering {
-		footerText = fmt.Sprintf("Search Filter: %s█  (Press [Enter] to apply, [Esc] to cancel)", m.filterQuery)
+		footerText = m.renderFilterEditor() + "  (Press [Enter] to apply, [Esc] to cancel)"
 	} else if m.filterQuery != "" {
 		footerText = fmt.Sprintf("Filter: %s (%s Clear)   %s Nav   %s Dossier   %s Yank Cmd",
 			m.formatFilterSummary(),
@@ -1778,6 +2189,22 @@ func (m Model) renderFinished() string {
 }
 
 // formatFilterSummary formats active filter chips and search terms for status bar presentation.
+// renderFilterEditor draws the live filter query with a block caret at the
+// actual cursor position and the current match count, so the operator sees
+// the editor state and the effect of every keystroke (DESIGN.md §6).
+func (m Model) renderFilterEditor() string {
+	runes := []rune(m.filterQuery)
+	cursor := m.filterCursor
+	if cursor > len(runes) {
+		cursor = len(runes)
+	}
+	caret := m.theme.KeyCap.Render("█")
+	shown := string(runes[:cursor]) + caret + string(runes[cursor:])
+	matches := len(m.currentList())
+	total := len(m.findings)
+	return fmt.Sprintf("Search Filter: %s  [%d/%d match]", shown, matches, total)
+}
+
 func (m Model) formatFilterSummary() string {
 	qf := ParseQueryFilter(m.filterQuery)
 	var parts []string
@@ -1802,19 +2229,25 @@ func (m Model) formatFilterSummary() string {
 	return strings.Join(parts, " ")
 }
 
+// renderProgressBar renders the telemetry gauge as a SEGMENTED module bar:
+// one track segment per triage module. Finished segments stay filled; the
+// running segment carries a sweeping comet so the gauge is visibly alive
+// during the long filesystem walk instead of frozen at a deceptively tiny
+// percentage. The numeric readout remains the honest module-completion
+// fraction — motion signals activity, never a claimed file percentage.
 func (m Model) renderProgressBar(width int) string {
 	if width < 5 {
 		return ""
 	}
-	progressRatio := 0.0
 	totalMods := len(m.moduleOrder)
-	if totalMods > 0 {
-		completed := 0
-		for _, mod := range m.activeModules {
-			if mod.Finished {
-				completed++
-			}
+	completed := 0
+	for _, mod := range m.activeModules {
+		if mod.Finished {
+			completed++
 		}
+	}
+	progressRatio := 0.0
+	if totalMods > 0 {
 		progressRatio = float64(completed) / float64(totalMods)
 	}
 	if m.scanFinished {
@@ -1827,27 +2260,101 @@ func (m Model) renderProgressBar(width int) string {
 	}
 
 	if m.theme.ASCII {
-		filled := int(progressRatio * float64(trackWidth))
-		if filled > trackWidth {
-			filled = trackWidth
+		return fmt.Sprintf("[%s %3.0f%%]", m.renderSegmentedASCIIBar(trackWidth), progressRatio*100)
+	}
+	return fmt.Sprintf("[%s %3.0f%%]", m.renderSegmentedGradientBar(trackWidth), progressRatio*100)
+}
+
+// segmentFill computes a running module's animated fill fraction. The comet
+// ping-pongs through the segment (0.15..0.85) on the shared frame tick;
+// static under --no-anim.
+func (m Model) segmentFill(segIndex int) float64 {
+	if m.noAnim {
+		return 0.5
+	}
+	period := 24 // frames (~0.4s at 60 FPS)
+	phase := float64((m.animFrame+segIndex*7)%period) / float64(period)
+	tri := phase
+	if phase > 0.5 {
+		tri = 1 - phase
+	}
+	return 0.15 + 0.7*tri
+}
+
+func (m Model) renderSegmentedGradientBar(trackWidth int) string {
+	if m.scanFinished {
+		return m.theme.RenderGradientBar(trackWidth, 1.0, m.theme.FindingTimestamp, theme.AuroraRamp...)
+	}
+	totalMods := len(m.moduleOrder)
+	if totalMods == 0 {
+		// Pre-registration: indeterminate sweep across the whole track.
+		return m.theme.RenderGradientBar(trackWidth, m.segmentFill(0), m.theme.FindingTimestamp, theme.AuroraRamp...)
+	}
+	segW := trackWidth / totalMods
+	if segW < 1 {
+		segW = 1
+	}
+	var b strings.Builder
+	for i, name := range m.moduleOrder {
+		w := segW
+		if i == totalMods-1 {
+			w = trackWidth - segW*(totalMods-1)
 		}
-		var b strings.Builder
-		for i := 0; i < filled; i++ {
-			if i == filled-1 && filled < trackWidth {
-				b.WriteByte('>')
-			} else {
+		mod := m.activeModules[name]
+		var frac float64
+		switch {
+		case m.scanFinished || (mod != nil && mod.Finished):
+			frac = 1.0
+		case mod != nil && mod.Running:
+			frac = m.segmentFill(i)
+		}
+		b.WriteString(m.theme.RenderGradientBar(w, frac, m.theme.FindingTimestamp, theme.AuroraRamp...))
+	}
+	return b.String()
+}
+
+func (m Model) renderSegmentedASCIIBar(trackWidth int) string {
+	if m.scanFinished {
+		return strings.Repeat("=", trackWidth)
+	}
+	totalMods := len(m.moduleOrder)
+	if totalMods == 0 {
+		return strings.Repeat("-", trackWidth)
+	}
+	segW := trackWidth / totalMods
+	if segW < 1 {
+		segW = 1
+	}
+	var b strings.Builder
+	for i, name := range m.moduleOrder {
+		w := segW
+		if i == totalMods-1 {
+			w = trackWidth - segW*(totalMods-1)
+		}
+		mod := m.activeModules[name]
+		var frac float64
+		switch {
+		case m.scanFinished || (mod != nil && mod.Finished):
+			frac = 1.0
+		case mod != nil && mod.Running:
+			frac = m.segmentFill(i)
+		}
+		filled := int(frac * float64(w))
+		if filled > w {
+			filled = w
+		}
+		for j := 0; j < w; j++ {
+			switch {
+			case j < filled-1:
 				b.WriteByte('=')
+			case j == filled-1 && filled < w:
+				b.WriteByte('>')
+			default:
+				b.WriteByte('-')
 			}
 		}
-		for i := filled; i < trackWidth; i++ {
-			b.WriteByte(' ')
-		}
-		gaugeStyle := m.theme.StatValueNotice
-		return fmt.Sprintf("[%s %3.0f%%]", gaugeStyle.Render(b.String()), progressRatio*100)
 	}
-
-	bar := m.theme.RenderGradientBar(trackWidth, progressRatio, m.theme.FindingTimestamp, theme.AuroraRamp...)
-	return fmt.Sprintf("[%s %3.0f%%]", bar, progressRatio*100)
+	return b.String()
 }
 
 func (m Model) formatDuration(d time.Duration) string {
@@ -1967,7 +2474,7 @@ func (m Model) renderTopRulesBars(cardWidth int, topRules []report.RuleSummary) 
 		emptyLen := barMaxLen - filledLen
 
 		var barFilled string
-		switch tr.Severity {
+		switch report.CanonicalSeverity(tr.Severity) {
 		case report.SeverityAlert:
 			barFilled = m.theme.StatValueAlert.Render(strings.Repeat(string(fillChar), filledLen))
 		case report.SeverityWarning:

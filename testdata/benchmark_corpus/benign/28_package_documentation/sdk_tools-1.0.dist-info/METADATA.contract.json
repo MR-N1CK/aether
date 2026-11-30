@@ -1,0 +1,17 @@
+{
+  "id": "BENIGN-DOC-437",
+  "name": "Documentation with Installer Command",
+  "category": "BENIGN",
+  "subcategory": "28_package_documentation",
+  "target_path": "sdk_tools-1.0.dist-info/METADATA",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "SAFE",
+    "allowed_severities": [
+      "INFO",
+      "NOTICE"
+    ],
+    "evidence_strength": "StrengthContextual",
+    "min_confidence": "LOW"
+  }
+}

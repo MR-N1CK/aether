@@ -29,6 +29,25 @@ type Consumer struct {
 	warningsCount       int
 	noticesCount        int
 	infosCount          int
+	pendingFindings     []report.Finding
+	writeErr            *checkedWriter
+}
+
+type checkedWriter struct {
+	io.Writer
+	err error
+}
+
+func (w *checkedWriter) Write(p []byte) (int, error) {
+	if w.err != nil {
+		return 0, w.err
+	}
+	n, err := w.Writer.Write(p)
+	if err == nil && n != len(p) {
+		err = io.ErrShortWrite
+	}
+	w.err = err
+	return n, err
 }
 
 // NewConsumer initializes an executive terminal output renderer.
@@ -40,11 +59,13 @@ func NewConsumer(w io.Writer, th *theme.Theme, verbose bool) *Consumer {
 		th = theme.NewTheme(theme.DetectNoColor())
 	}
 	isTTY := IsTerminalWriter(w)
+	checked := &checkedWriter{Writer: w}
 	return &Consumer{
-		writer:         w,
+		writer:         checked,
+		writeErr:       checked,
 		theme:          th,
 		verbose:        verbose,
-		dashboard:      NewLiveDashboard(w, th, isTTY),
+		dashboard:      NewLiveDashboard(checked, th, isTTY),
 		permErrors:     make(map[string]int),
 		vanishedErrors: make(map[string]int),
 	}
@@ -68,7 +89,10 @@ func (c *Consumer) Consume(ctx context.Context, sub *events.Subscription) error 
 				return nil
 			}
 			if c.renderEvent(e) {
-				return nil
+				return c.writeErr.err
+			}
+			if c.writeErr.err != nil {
+				return c.writeErr.err
 			}
 		}
 	}
@@ -106,27 +130,7 @@ func (c *Consumer) renderEvent(e events.Event) bool {
 		}
 
 	case events.FindingRaised:
-		switch ev.Finding.Severity {
-		case report.SeverityCritical, report.SeverityAlert:
-			c.alertsCount++
-		case report.SeverityHigh, report.SeverityWarning:
-			c.warningsCount++
-		case report.SeverityMedium, report.SeverityNotice:
-			c.noticesCount++
-		default:
-			c.infosCount++
-		}
-		c.dashboard.UpdateCounters(c.alertsCount, c.warningsCount, c.noticesCount, c.infosCount)
-
-		if c.quiet && ev.Finding.Severity != report.SeverityAlert && ev.Finding.Severity != report.SeverityCritical {
-			return false
-		}
-		if ev.Finding.Severity == report.SeverityInfo && !c.verbose {
-			return false
-		}
-
-		c.dashboard.ClearLine()
-		RenderFindingCard(c.writer, ev.Finding, c.theme)
+		c.pendingFindings = append(c.pendingFindings, ev.Finding)
 
 	case events.Progress:
 		if !c.quiet {
@@ -164,6 +168,31 @@ func (c *Consumer) renderEvent(e events.Event) bool {
 		}
 
 	case events.ScanFinished:
+		finalFindings := ev.Findings
+		if finalFindings == nil {
+			finalFindings = c.pendingFindings
+		}
+		c.alertsCount, c.warningsCount, c.noticesCount, c.infosCount = 0, 0, 0, 0
+		for _, finding := range finalFindings {
+			switch report.CanonicalSeverity(finding.Severity) {
+			case report.SeverityAlert:
+				c.alertsCount++
+			case report.SeverityWarning:
+				c.warningsCount++
+			case report.SeverityNotice:
+				c.noticesCount++
+			default:
+				c.infosCount++
+			}
+			if c.quiet && report.CanonicalSeverity(finding.Severity) != report.SeverityAlert {
+				continue
+			}
+			if finding.Severity == report.SeverityInfo && !c.verbose {
+				continue
+			}
+			RenderFindingCard(c.writer, finding, c.theme)
+		}
+		c.dashboard.UpdateCounters(c.alertsCount, c.warningsCount, c.noticesCount, c.infosCount)
 		c.dashboard.ClearLine()
 		if len(ev.ModulesNotRun) > 0 {
 			fmt.Fprintf(c.writer, "Modules Not Run: %s\n", strings.Join(ev.ModulesNotRun, ", "))

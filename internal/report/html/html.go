@@ -94,9 +94,10 @@ func GenerateNonce() (string, error) {
 }
 
 type mitreTechniqueItem struct {
-	ID    string
-	Name  string
-	Count int
+	ID     string
+	Name   string
+	Tactic string
+	Count  int
 }
 
 type mitreTacticGroup struct {
@@ -146,9 +147,10 @@ func aggregateMITRE(findings []report.Finding) []mitreTacticGroup {
 				item.Count++
 			} else {
 				tacticMap[tactic][techID] = &mitreTechniqueItem{
-					ID:    techID,
-					Name:  techName,
-					Count: 1,
+					ID:     techID,
+					Name:   techName,
+					Tactic: tactic,
+					Count:  1,
 				}
 			}
 		}
@@ -210,22 +212,11 @@ func aggregateMITRE(findings []report.Finding) []mitreTacticGroup {
 }
 
 // canonicalSeverity folds the extended severity vocabulary onto the four canonical
-// report bands the HTML report styles and filters. Without this fold, findings
-// carrying CRITICAL/HIGH/MEDIUM/LOW render unstyled badges and become unreachable
-// by the ALERT/WARNING/NOTICE/INFO filter pills.
+// report bands the HTML report styles and filters. Delegates to the shared
+// report.CanonicalSeverity so the HTML, TUI, plain, and palette surfaces can
+// never drift apart again.
 func canonicalSeverity(s report.Severity) report.Severity {
-	switch s {
-	case report.SeverityCritical:
-		return report.SeverityAlert
-	case report.SeverityHigh:
-		return report.SeverityWarning
-	case report.SeverityMedium:
-		return report.SeverityNotice
-	case report.SeverityLow:
-		return report.SeverityInfo
-	default:
-		return s
-	}
+	return report.CanonicalSeverity(s)
 }
 
 // RenderStackedCoverageSVG renders a proportional horizontal stacked bar chart
@@ -259,7 +250,7 @@ func RenderStackedCoverageSVG(cov events.CoverageStats, width, height int) strin
 	}
 	perm := cov.SkippedPermission
 	oversize := cov.SkippedOversize
-	excluded := cov.SkippedExcluded + cov.SkippedNotRegular + cov.SkippedVanished + cov.SkippedTimeout
+	excluded := cov.SkippedExcluded + cov.SkippedNotRegular + cov.SkippedVanished + cov.SkippedTimeout + cov.SkippedError
 
 	segments := []struct {
 		name  string
@@ -268,7 +259,7 @@ func RenderStackedCoverageSVG(cov events.CoverageStats, width, height int) strin
 	}{
 		{"Inspected", inspected, "#34d399"},
 		{"Permission Denied", perm, "#fbbf24"},
-		{"Oversize", oversize, "#8b5cf6"},
+		{"Oversize", oversize, "#22d3ee"},
 		{"Excluded / Other", excluded, "#64748b"},
 	}
 
@@ -478,6 +469,7 @@ func GenerateHTMLReport(data HTMLReportData) ([]byte, error) {
 		MITRE               []report.MITREMapping  `json:"mitre,omitempty"`
 		Count               int                    `json:"count"`
 		Paths               []string               `json:"paths,omitempty"`
+		Members             []report.Finding       `json:"members,omitempty"`
 		Hashes              map[string]string      `json:"hashes,omitempty"`
 		Metadata            map[string]interface{} `json:"metadata,omitempty"`
 	}
@@ -509,6 +501,7 @@ func GenerateHTMLReport(data HTMLReportData) ([]byte, error) {
 			MITRE:               f.MITRE,
 			Count:               f.Count,
 			Paths:               f.Paths,
+			Members:             f.Members,
 			Hashes:              f.Hashes,
 			Metadata:            f.Metadata,
 		}
@@ -606,8 +599,12 @@ func GenerateHTMLReport(data HTMLReportData) ([]byte, error) {
 		verdictClass = "verdict-suspicious"
 		verdictTitle = "SUSPICIOUS"
 	}
+	if data.Partial && data.Verdict == events.VerdictClean {
+		verdictClass = "verdict-suspicious"
+		verdictTitle = "LIMITED VISIBILITY"
+	}
 	buf.WriteString("    <section class=\"card verdict-card " + verdictClass + "\" aria-label=\"Scan Verdict\">\n")
-	buf.WriteString("      <div class=\"verdict-header\">\n")
+	buf.WriteString("      <div class=\"verdict-header\" aria-live=\"polite\" aria-atomic=\"true\">\n")
 	buf.WriteString("        <span class=\"verdict-badge\">" + verdictTitle + "</span>\n")
 	if data.Partial {
 		buf.WriteString("        <span class=\"badge-partial\" title=\"Partial coverage due to uninspected items or non-root execution\">PARTIAL COVERAGE</span>\n")
@@ -809,7 +806,7 @@ func GenerateHTMLReport(data HTMLReportData) ([]byte, error) {
 			overPct := (float64(data.Coverage.SkippedOversize) / float64(covTotal)) * 100.0
 			buf.WriteString(fmt.Sprintf("          <div class=\"cov-legend-item\"><span class=\"cov-legend-dot cov-dot-oversize\"></span><span>Oversize: <strong>%d</strong> (%.1f%%)</span></div>\n", data.Coverage.SkippedOversize, overPct))
 		}
-		excludedCount := data.Coverage.SkippedExcluded + data.Coverage.SkippedNotRegular + data.Coverage.SkippedVanished + data.Coverage.SkippedTimeout
+		excludedCount := data.Coverage.SkippedExcluded + data.Coverage.SkippedNotRegular + data.Coverage.SkippedVanished + data.Coverage.SkippedTimeout + data.Coverage.SkippedError
 		if excludedCount > 0 {
 			exclPct := (float64(excludedCount) / float64(covTotal)) * 100.0
 			buf.WriteString(fmt.Sprintf("          <div class=\"cov-legend-item\"><span class=\"cov-legend-dot cov-dot-excluded\"></span><span>Excluded/Other: <strong>%d</strong> (%.1f%%)</span></div>\n", excludedCount, exclPct))
@@ -1044,8 +1041,9 @@ func GenerateHTMLReport(data HTMLReportData) ([]byte, error) {
 			buf.WriteString("          <div class=\"tactic-techniques\">\n")
 			for _, tech := range grp.Techniques {
 				chipTitle := fmt.Sprintf("%s: %s (%d detections)", tech.ID, tech.Name, tech.Count)
-				buf.WriteString(fmt.Sprintf("            <button class=\"btn-tech-chip\" data-tech-id=\"%s\" title=\"%s\"><span class=\"chip-id\">%s</span><span class=\"chip-count\">%d</span></button>\n",
+				buf.WriteString(fmt.Sprintf("            <button class=\"btn-tech-chip\" data-tech-id=\"%s\" data-tactic=\"%s\" title=\"%s\"><span class=\"chip-id\">%s</span><span class=\"chip-count\">%d</span></button>\n",
 					html.EscapeString(tech.ID),
+					html.EscapeString(tech.Tactic),
 					html.EscapeString(chipTitle),
 					html.EscapeString(tech.ID+" "+tech.Name),
 					tech.Count,

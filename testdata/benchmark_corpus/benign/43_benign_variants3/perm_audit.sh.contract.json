@@ -1,0 +1,17 @@
+{
+  "id": "BENIGN-ADMIN4-489",
+  "name": "Perm Audit Script",
+  "category": "BENIGN",
+  "subcategory": "43_benign_variants3",
+  "target_path": "perm_audit.sh",
+  "is_package_owned": false,
+  "expected": {
+    "verdict": "SAFE",
+    "allowed_severities": [
+      "INFO",
+      "NOTICE"
+    ],
+    "evidence_strength": "StrengthContextual",
+    "min_confidence": "LOW"
+  }
+}

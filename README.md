@@ -2,6 +2,8 @@
   <img src="docs/assets/hero-banner.svg" alt="Aether — Read-only Linux threat hunting and incident response compromise assessment engine" width="880">
 </p>
 
+> **See the product:** [Command Center demo](#live-command-center) · [Live showcase](https://mr-n1ck.github.io/aether/) · [Build and try Aether](#quickstart)
+
 <p align="center">
   <a href="#quickstart"><strong>Quickstart</strong></a>
   &nbsp;•&nbsp;
